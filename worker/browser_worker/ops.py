@@ -20,6 +20,7 @@ from .streams import send_bytes, send_file
 if TYPE_CHECKING:
     from .browser import BrowserSession
     from .config import Settings
+    from .focus import FocusWatch
     from .live import LiveStream
     from .streams import InboundStreams
     from .xinput import XInput
@@ -128,6 +129,7 @@ class Ops:
         streams: InboundStreams,
         live: LiveStream,
         xinput: Callable[[], XInput],
+        focus: FocusWatch,
         send_binary: Callable[[bytes], Awaitable[None]],
     ) -> None:
         self._s = settings
@@ -135,6 +137,10 @@ class Ops:
         self._streams = streams
         self._live = live
         self._xinput = xinput
+        self._focus = focus
+        # The person's input goes to the page one op at a time, in the order it came: a text typed at a person's
+        # cadence takes a while, and the next key waits for it.
+        self._input = asyncio.Lock()
         self._send = send_binary
         self._lifecycle = asyncio.Lock()
         self._baseline: dict[str, tuple[int, int]] | None = None  # the stores of the profile main put in
@@ -458,18 +464,25 @@ class Ops:
         fps = _num(req.args, "fps", 8, 1, 30)
         quality = int(_num(req.args, "quality", 60, 10, 95))
         # The person's screen opens (or a viewer comes back): the page ops still running stop at once (SR3 L3). A
-        # screen the person only watches (W0) leaves them running.
-        if not _get(req.args, "watch", bool, False):
+        # screen the person only watches (W0) leaves them running, and has no focus reports.
+        watch = _get(req.args, "watch", bool, False)
+        if watch:
+            await self._focus.stop()
+        else:
             for task in list(self._page_ops):
                 if not task.done():
                     self._screen_stopped.add(task)
                     task.cancel()
-        return await self._live.start(fps, quality)
+        out = await self._live.start(fps, quality)
+        if not watch:
+            self._focus.start(lambda: self._live.running)
+        return out
 
     async def live_keepalive(self, req: Request) -> dict[str, Any]:
         return self._live.keepalive()
 
     async def live_stop(self, req: Request) -> dict[str, Any]:
+        await self._focus.stop()
         out = await self._live.stop()
         await self._b.note_shown()
         return out
@@ -480,9 +493,13 @@ class Ops:
         y = _num(req.args, "y", 0, 0, 1)
         button = _get(req.args, "button", str, "left")
         self._live.keepalive()  # the viewer's input keeps the stream alive too
-        if phase == "down":
-            await self._b.note_typed()  # a click may send what was typed key by key
-        return _sent(self._xinput().pointer(phase, x, y, button))
+        async with self._input:
+            if phase == "down":
+                await self._b.note_typed()  # a click may send what was typed key by key
+            sent = self._xinput().pointer(phase, x, y, button)
+        if phase == "up":
+            self._focus.kick()
+        return _sent(sent)
 
     async def input_wheel(self, req: Request) -> dict[str, Any]:
         x = _num(req.args, "x", 0.5, 0, 1)
@@ -490,7 +507,8 @@ class Ops:
         dx = _num(req.args, "dx", 0, -100000, 100000)
         dy = _num(req.args, "dy", 0, -100000, 100000)
         self._live.keepalive()
-        return _sent(self._xinput().wheel(x, y, dx, dy))
+        async with self._input:  # its notches go apart in time: off the event loop
+            return _sent(await asyncio.to_thread(self._xinput().wheel, x, y, dx, dy))
 
     async def input_key(self, req: Request) -> dict[str, Any]:
         phase = _get(req.args, "phase", str, "press")
@@ -500,22 +518,28 @@ class Ops:
         if not all(isinstance(m, str) for m in mods):
             raise OpError(ErrorCode.BAD_REQUEST, "mods must be strings")
         self._live.keepalive()
-        if phase in ("down", "press") and key in ("Enter", "Tab"):
-            await self._b.note_typed()  # the key may send, or leave, what was typed key by key
-        # A key outside the keyboard map waits for the browser to read the new map: off the event loop.
-        return _sent(await asyncio.to_thread(self._xinput().key, phase, key, code, mods))
+        async with self._input:
+            if phase in ("down", "press") and key in ("Enter", "Tab"):
+                await self._b.note_typed()  # the key may send, or leave, what was typed key by key
+            # A key outside the keyboard map waits for the browser to read the new map: off the event loop.
+            sent = await asyncio.to_thread(self._xinput().key, phase, key, code, mods)
+        if phase != "up":
+            self._focus.kick()
+        return _sent(sent)
 
     async def input_text(self, req: Request) -> dict[str, Any]:
         text = _get(req.args, "text", str, required=True)
         if len(text.encode()) > MAX_TEXT:
             raise OpError(ErrorCode.TOO_LARGE, "text is over 4 KiB")
         self._live.keepalive()
-        xi = self._xinput()
-        stop = threading.Event()
-        try:
-            await asyncio.to_thread(xi.text, text, 0.0, stop)
-        except asyncio.CancelledError:
-            stop.set()  # a save or close stopped this op: the thread stops typing too
-            raise
-        await self._b.note_typed(text)
+        async with self._input:
+            xi = self._xinput()
+            stop = threading.Event()
+            try:
+                await asyncio.to_thread(xi.text, text, stop)
+            except asyncio.CancelledError:
+                stop.set()  # a save or close stopped this op: the thread stops typing too
+                raise
+            await self._b.note_typed(text)
+        self._focus.kick()
         return {"typed": len(text)}

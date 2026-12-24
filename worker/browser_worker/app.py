@@ -19,6 +19,7 @@ from .config import ConfigError, Settings, load
 from .conn import Link, LinkDown, Rejected
 from .display import DisplayError, Xvfb
 from .engines import load_engine
+from .focus import FocusWatch
 from .live import LiveStream
 from .ops import MAX_STREAM, STREAM_OPS, Ops
 from .protocol import (
@@ -66,7 +67,8 @@ class Worker:
         )
         self.live.measure = self.session.viewport
         self._xinput: XInput | None = None
-        self.ops = Ops(settings, self.session, self.streams, self.live, self.xinput, self.link.send_binary)
+        self.focus = FocusWatch(self.session.focus, self.emit)
+        self.ops = Ops(settings, self.session, self.streams, self.live, self.xinput, self.focus, self.link.send_binary)
         self._tasks: set[asyncio.Task[Any]] = set()
         self._display_task: asyncio.Task[None] | None = None
         self._stopping = False
@@ -226,6 +228,8 @@ class Worker:
         return code
 
     async def _shutdown(self, prepare: asyncio.Task[Any]) -> None:
+        with contextlib.suppress(Exception):
+            await self.focus.stop()
         with contextlib.suppress(Exception):
             await self.live.close()
         with contextlib.suppress(Exception):

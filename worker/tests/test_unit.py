@@ -600,6 +600,41 @@ def test_rate_control_backs_off_and_recovers() -> None:
     assert rc.fps > low and rc.fps <= 10
 
 
+async def test_the_assistant_types_key_by_key_with_jitter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """browser_type: a short text goes key by key, each gap 45-140 ms drawn anew (one fixed delay for a whole
+    text is no person's); a long one stays one call with a compressed delay, so the op ends within seconds."""
+    from browser_worker import pacing
+
+    calls: list[tuple[str, str, float]] = []
+    slept: list[float] = []
+
+    class Loc:
+        async def press_sequentially(self, text: str, delay: float = 0, timeout: float = 0) -> None:
+            calls.append(("field", text, delay))
+
+    class Keyboard:
+        async def type(self, text: str) -> None:
+            calls.append(("keyboard", text, 0))
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    monkeypatch.setattr(pacing.asyncio, "sleep", sleep)
+    p = pacing.Pacing(True)
+    await p.type_into(Loc(), Keyboard(), "Zażółć gęślą")
+    assert "".join(c[1] for c in calls) == "Zażółć gęślą"
+    assert calls[0][0] == "field" and all(c[0] == "keyboard" for c in calls[1:])  # the first key focuses the field
+    assert len(slept) == len("Zażółć gęślą") - 1 and all(0.045 <= s <= 0.140 for s in slept)
+    assert len(set(slept)) > 3, "the keys came at a fixed interval"
+    calls.clear()
+    slept.clear()
+    await p.type_into(Loc(), Keyboard(), "x" * 1000)
+    assert len(calls) == 1 and calls[0][2] * 1000 <= 6000.0 and not slept
+    calls.clear()
+    await pacing.Pacing(False).type_into(Loc(), Keyboard(), "abc")  # tests: no pacing at all
+    assert calls == [("field", "abc", 0.0)] and not slept
+
+
 # ---------------------------------------------------------------- redaction of filled values
 
 

@@ -27,6 +27,8 @@ type watcher struct {
 	first  string
 	states chan string
 	frames chan []byte
+	// focus are the module's `focus` messages.
+	focus chan string
 }
 
 func watchLive(t *testing.T, e *env, p store.Person, id string) *watcher {
@@ -47,7 +49,8 @@ func watchLive(t *testing.T, e *env, p store.Person, id string) *watcher {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &watcher{ws: ws, first: string(first), states: make(chan string, 100), frames: make(chan []byte, 100)}
+	w := &watcher{ws: ws, first: string(first), states: make(chan string, 100), frames: make(chan []byte, 100),
+		focus: make(chan string, 100)}
 	go func() {
 		for {
 			typ, b, err := ws.Read(context.Background())
@@ -59,6 +62,8 @@ func watchLive(t *testing.T, e *env, p store.Person, id string) *watcher {
 				w.frames <- b
 			case bytes.Contains(b, []byte(`"t":"state"`)):
 				w.states <- string(b)
+			case bytes.Contains(b, []byte(`"t":"focus"`)):
+				w.focus <- string(b)
 			}
 		}
 	}()
@@ -553,4 +558,116 @@ func TestARestartIsToldOnTheScreen(t *testing.T) {
 		clk.add(session.RestartNotice + time.Second)
 		quiet(t, watchLive(t, e, alice, id))
 	})
+}
+
+// JK: the worker's focus report goes to the person's viewer while they control the screen, as the viewer's `focus`
+// message with its own fields only (never anything else the event carries); never while they watch; a malformed one
+// not at all.
+func TestFocusGoesToTheViewerInControlOnly(t *testing.T) {
+	e := setup(t, 2, nil)
+	start(t, e, alice, false)
+	w := e.hub.worker(alice)
+	id, err := e.m.OpenScreen(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := watchLive(t, e, alice, id)
+	if _, err := w.WaitOp("live.start", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	email := map[string]any{"ev": "focus", "editable": true, "kind": "email", "mode": "email", "enter": "next",
+		"otp": false, "x": 0.19, "y": 0.27, "w": 0.28, "h": 0.05, "value": "hunter2", "length": 7}
+	if err := w.Event(email); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-v.focus:
+		t.Fatalf("a focus report while the person watches: %s", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	v.send(t, `{"t":"take"}`)
+	if got := v.next(t); got != stateLive {
+		t.Fatalf("after take: %s", got)
+	}
+	nextFocus := func() string {
+		t.Helper()
+		select {
+		case got := <-v.focus:
+			return got
+		case <-time.After(5 * time.Second):
+			t.Fatal("no focus message")
+			return ""
+		}
+	}
+	if err := w.Event(email); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"editable":true,"enter":"next","h":0.05,"kind":"email","mode":"email","otp":false,"t":"focus","w":0.28,` +
+		`"x":0.19,"y":0.27}`
+	if got := nextFocus(); got != want {
+		t.Fatalf("focus: %s, want %s", got, want)
+	}
+	for _, bad := range []map[string]any{
+		{"ev": "focus", "editable": true, "kind": "<b>secret</b>", "otp": false, "x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1},
+		{"ev": "focus", "editable": true, "kind": "text", "mode": "hunter2", "otp": false, "x": 0.1, "y": 0.1, "w": 0.1,
+			"h": 0.1},
+		{"ev": "focus", "editable": true, "kind": "text", "enter": "x", "otp": false, "x": 0.1, "y": 0.1, "w": 0.1,
+			"h": 0.1},
+		{"ev": "focus", "editable": true, "kind": "text", "otp": false, "x": 1.5, "y": 0.1, "w": 0.1, "h": 0.1},
+		{"ev": "focus", "editable": true, "kind": "text", "otp": false, "y": 0.1, "w": 0.1, "h": 0.1},
+	} {
+		if err := w.Event(bad); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Event(map[string]any{"ev": "focus", "editable": true, "kind": "password", "otp": false, "x": 0, "y": 0,
+		"w": 1, "h": 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextFocus(); got != `{"editable":true,"h":0.5,"kind":"password","otp":false,"t":"focus","w":1,"x":0,"y":0}` {
+		t.Fatalf("after the malformed ones: %s", got)
+	}
+	if err := w.Event(map[string]any{"ev": "focus", "editable": false, "kind": "email"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextFocus(); got != `{"editable":false,"t":"focus"}` {
+		t.Fatalf("blur: %s", got)
+	}
+}
+
+// JK: the phone's keyboard sends Backspace, Enter and Tab as key down and up: each reaches the worker as it is.
+func TestPhoneKeysReachTheWorker(t *testing.T) {
+	e := setup(t, 2, nil)
+	start(t, e, alice, false)
+	w := e.hub.worker(alice)
+	id, err := e.m.OpenScreen(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := takeScreen(t, e, alice, id)
+	var want []string
+	for _, k := range []string{"Backspace", "Enter", "Tab"} {
+		for _, phase := range []string{"down", "up"} {
+			v.send(t, `{"t":"key","phase":"`+phase+`","key":"`+k+`","code":"`+k+`"}`)
+			want = append(want, phase+" "+k+" "+k)
+		}
+	}
+	waitFor(t, "the keys", func() bool {
+		n := 0
+		for _, r := range w.Reqs() {
+			if r.Op == "input.key" {
+				n++
+			}
+		}
+		return n == len(want)
+	})
+	var got []string
+	for _, r := range w.Reqs() {
+		if r.Op == "input.key" {
+			got = append(got, r.Args["phase"].(string)+" "+r.Args["key"].(string)+" "+r.Args["code"].(string))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("keys at the worker: %v, want %v", got, want)
+	}
 }

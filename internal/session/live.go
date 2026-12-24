@@ -117,6 +117,7 @@ type viewer struct {
 	ws     *websocket.Conn
 	frames chan []byte   // a one-frame slot, latest wins (offerLatest)
 	meta   chan struct{} // a page change to tell the viewer (metaLoop)
+	focus  chan []byte   // the latest focus report to tell the viewer, one slot (writeFocus)
 	w, h   int           // the frame's size the worker answered
 	closed chan struct{}
 	once   sync.Once
@@ -578,7 +579,8 @@ func (m *Manager) ServeLive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(viewerText)
-	v := &viewer{ws: ws, frames: make(chan []byte, 1), meta: make(chan struct{}, 1), closed: make(chan struct{})}
+	v := &viewer{ws: ws, frames: make(chan []byte, 1), meta: make(chan struct{}, 1), focus: make(chan []byte, 1),
+		closed: make(chan struct{})}
 	m.mu.Lock()
 	l := s.Live
 	if l == nil || l.Session != id || l.done() {
@@ -615,6 +617,7 @@ func (m *Manager) ServeLive(w http.ResponseWriter, r *http.Request) {
 	m.restartNotice(s, v)
 	m.spawn(func() { m.writeFrames(v) }) // after the meta: the viewer sizes its frame before the first one
 	m.spawn(func() { m.metaLoop(s, v) })
+	m.spawn(func() { m.writeFocus(v) })
 	m.readViewer(r.Context(), s, v, conn)
 	m.mu.Lock()
 	still := s.Live != nil && s.Live.viewer == v
@@ -675,6 +678,66 @@ func (m *Manager) metaLoop(s *Session, v *viewer) {
 		}
 		m.sendMeta(s, v)
 		last = time.Now()
+	}
+}
+
+// The values a focus report may name (JK): the field's kind, its inputmode and its enterkeyhint.
+var (
+	focusKinds  = []string{"text", "email", "password", "number", "tel", "url", "search", "textarea", "other"}
+	focusModes  = []string{"none", "text", "decimal", "numeric", "tel", "search", "email", "url"}
+	focusEnters = []string{"enter", "done", "go", "next", "previous", "search", "send"}
+)
+
+// focusMsg is the viewer's `focus` message for the worker's focus event: its own fields only, each checked; false for
+// a malformed one. `{"t":"focus","editable":false}` when no field has the focus.
+func focusMsg(f worker.Focus) ([]byte, bool) {
+	msg := map[string]any{"t": "focus", "editable": f.Editable}
+	if f.Editable {
+		if !slices.Contains(focusKinds, f.Kind) || f.Mode != "" && !slices.Contains(focusModes, f.Mode) ||
+			f.Enter != "" && !slices.Contains(focusEnters, f.Enter) || !unit(f.X) || !unit(f.Y) || !unit(f.W) ||
+			!unit(f.H) {
+			return nil, false
+		}
+		msg["kind"], msg["otp"], msg["x"], msg["y"], msg["w"], msg["h"] = f.Kind, f.OTP, *f.X, *f.Y, *f.W, *f.H
+		if f.Mode != "" {
+			msg["mode"] = f.Mode
+		}
+		if f.Enter != "" {
+			msg["enter"] = f.Enter
+		}
+	}
+	b, err := json.Marshal(msg)
+	return b, err == nil
+}
+
+// relayFocus tells the person's viewer which kind of field has the focus and where (JK), so their phone raises the
+// matching keyboard: while they control the screen, never while they watch. A newer report replaces one not sent yet.
+func (m *Manager) relayFocus(s *Session, f worker.Focus) {
+	msg, ok := focusMsg(f)
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	var v *viewer
+	if l := s.Live; l != nil && !l.done() && l.Kind != KindWatch {
+		v = l.viewer
+	}
+	m.mu.Unlock()
+	if v != nil {
+		offerLatest(v.focus, msg)
+	}
+}
+
+func (m *Manager) writeFocus(v *viewer) {
+	for {
+		select {
+		case <-v.closed:
+			return
+		case b := <-v.focus:
+			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+			_ = v.ws.Write(ctx, websocket.MessageText, b)
+			cancel()
+		}
 	}
 }
 

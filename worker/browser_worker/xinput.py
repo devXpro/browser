@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from collections.abc import Callable
@@ -43,6 +44,15 @@ NAMED_KEYS: Final = {
     **{f"F{i}": f"F{i}" for i in range(1, 25)},
 }
 MAX_WHEEL_CLICKS: Final = 15
+WHEEL_NOTCH: Final = 100.0  # a wheel delta of 100 is one notch
+WHEEL_GAP_S: Final = (0.012, 0.030)  # between the notches of one message, as a real wheel's come
+# The person's keys. A pasted or bulk text goes key by key 40-140 ms apart, each key held a moment, and within
+# TEXT_BUDGET_S in all (under main's 5 s wait for an input op): a long one types faster. A single character or key
+# keeps the person's own rhythm, but never comes within KEY_GAP_S of the one before (a network stall's bunch).
+TEXT_GAP_S: Final = (0.040, 0.140)
+TEXT_BUDGET_S: Final = 4.0
+KEY_HOLD_S: Final = (0.020, 0.060)
+KEY_GAP_S: Final = (0.025, 0.045)
 REMAP_SETTLE_S: Final = 0.08
 # Polish letters live on spare keycodes from the start, so ordinary typing never changes the keymap.
 PREMAPPED: Final = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ€„”–—"
@@ -146,6 +156,9 @@ class XInput:
         }
         self._held_names: dict[int, str] = {}  # keycode -> the modifier a key event holds down (shift, ctrl)
         self._pressed: dict[str, int] = {}  # the viewer's key (its code, else its key) -> the keycode it holds down
+        self._rng = random.SystemRandom()
+        self._wheel_left = [0.0, 0.0]  # the part of a notch the wheel has not turned yet: dy, dx
+        self._key_at = 0.0  # when the last key went down (time.monotonic)
         with self._lock:
             self._map([char_keysym(ch) for ch in PREMAPPED][: len(self._scratch)])
 
@@ -247,22 +260,41 @@ class XInput:
 
     def wheel(self, x: float, y: float, dx: float, dy: float) -> bool:
         """Answers whether the wheel went to the page: not with Ctrl, Alt or Meta down, which zoom the browser or go
-        back and forth in its history."""
+        back and forth in its history. A delta of WHEEL_NOTCH is one notch; what is left of a notch waits, per axis,
+        for the next message (a slow drag's small deltas add up instead of each turning a whole notch). A message's
+        notches go WHEEL_GAP_S apart with jitter, as a real wheel's do, at most MAX_WHEEL_CLICKS of them (a fling's
+        excess is dropped). Blocking: call it off the event loop."""
         px, py = self._xy(x, y)
+        notches: list[int] = []
         with self._lock:
             if self._x_mods() & {"ctrl", "alt", "meta"}:
                 return False
-            self._fake(X.MotionNotify, x=px, y=py)
-            for delta, neg, pos in ((dy, 4, 5), (dx, 6, 7)):
-                if not delta:
-                    continue
-                clicks = max(1, min(MAX_WHEEL_CLICKS, round(abs(delta) / 100)))
-                btn = pos if delta > 0 else neg
-                for _ in range(clicks):
-                    self._fake(X.ButtonPress, btn)
-                    self._fake(X.ButtonRelease, btn)
-            self._d.sync()
+            for axis, delta, neg, pos in ((0, dy, 4, 5), (1, dx, 6, 7)):
+                total = self._wheel_left[axis] + delta
+                n = int(total / WHEEL_NOTCH)
+                self._wheel_left[axis] = total - n * WHEEL_NOTCH
+                if abs(n) > MAX_WHEEL_CLICKS:
+                    n = MAX_WHEEL_CLICKS if n > 0 else -MAX_WHEEL_CLICKS
+                    self._wheel_left[axis] = 0.0
+                notches += [pos if n > 0 else neg] * abs(n)
+            if notches:
+                at = self._d.screen().root.query_pointer()
+                if (at.root_x, at.root_y) != (px, py):
+                    self._fake(X.MotionNotify, x=px, y=py)
+        for i, btn in enumerate(notches):
+            if i:
+                time.sleep(self._rng.uniform(*WHEEL_GAP_S))
+            with self._lock:
+                self._fake(X.ButtonPress, btn)
+                self._fake(X.ButtonRelease, btn)
+                self._d.sync()
         return True
+
+    def _key_gap(self) -> None:
+        """Waits until a key is KEY_GAP_S (with jitter) after the last one: keys that come in a bunch go apart."""
+        wait = self._key_at + self._rng.uniform(*KEY_GAP_S) - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
 
     def key(self, phase: str, key: str, code: str = "", mods: list[str] | None = None) -> bool:
         """Presses or releases a key of the viewer (DOM key and code); answers whether it went to the page. A key
@@ -287,7 +319,9 @@ class XInput:
             return False
         name, use_mods = sent
         keysym = key_keysym(name, code)
+        self._key_gap()
         with self._lock:
+            self._key_at = time.monotonic()
             keycode, shift = self._keycode(keysym)
             mod_codes = [self._d.keysym_to_keycode(XK.string_to_keysym(MODIFIERS[m])) for m in use_mods]
             if shift and "shift" not in use_mods:
@@ -332,7 +366,17 @@ class XInput:
         runs.append(text[start:])
         return [r for r in runs if r]
 
-    def text(self, text: str, delay_s: float = 0.0, stop: threading.Event | None = None) -> None:
+    def _cadence(self, n: int) -> tuple[list[float], list[float]]:
+        """For n characters of one text: the gap before each key (press to press; the first comes after _key_gap)
+        and how long each is held, a little under the next gap."""
+        gaps = [0.0] + [min(self._rng.uniform(*TEXT_GAP_S), TEXT_BUDGET_S / n) for _ in range(n - 1)]
+        holds = [self._rng.uniform(*KEY_HOLD_S) for _ in range(n)]
+        holds = [min(h, gaps[i + 1] / 2) if i + 1 < n else h for i, h in enumerate(holds)]
+        return gaps, holds
+
+    def text(self, text: str, stop: threading.Event | None = None) -> None:
+        """Types text key by key: a single character at once (the person's own rhythm), more at a person's cadence
+        (_cadence). Blocking: call it off the event loop."""
         with self._lock:
             # Text goes as characters only: every modifier down in X goes up first (the viewer's own Ctrl or Shift,
             # or anything else left down), or it would make shortcuts of the text.
@@ -344,28 +388,35 @@ class XInput:
                 self._release(keycode)
             self._d.sync()
             runs = self._runs(text)
+        gaps, holds = self._cadence(len(text))
+        k = 0
         for run in runs:
             if stop is not None and stop.is_set():
                 return
             with self._lock:
                 self._map([char_keysym(ch) for ch in run])
-            self._type(run, delay_s, stop)
+            for ch in run:
+                if stop is not None and stop.is_set():
+                    return
+                if k == 0:
+                    self._key_gap()
+                else:  # the gap counts from the last key's press; it was held for part of it
+                    time.sleep(max(0.0, gaps[k] - holds[k - 1]))
+                self._type(ch, holds[k])
+                k += 1
 
-    def _type(self, text: str, delay_s: float, stop: threading.Event | None = None) -> None:
-        shift_code = None
-        for ch in text:
-            if stop is not None and stop.is_set():
-                return
-            keysym = char_keysym(ch)
-            with self._lock:
-                keycode, shift = self._keycode(keysym)
-                if shift:
-                    shift_code = shift_code or self._d.keysym_to_keycode(XK.XK_Shift_L)
-                    self._fake(X.KeyPress, shift_code)
-                self._fake(X.KeyPress, keycode)
-                self._fake(X.KeyRelease, keycode)
-                if shift and shift_code:
-                    self._fake(X.KeyRelease, shift_code)
-                self._d.sync()
-            if delay_s:
-                time.sleep(delay_s)
+    def _type(self, ch: str, hold_s: float) -> None:
+        with self._lock:
+            keycode, shift = self._keycode(char_keysym(ch))
+            shift_code = self._d.keysym_to_keycode(XK.XK_Shift_L) if shift else None
+            if shift_code:
+                self._fake(X.KeyPress, shift_code)
+            self._fake(X.KeyPress, keycode)
+            self._key_at = time.monotonic()
+            self._d.sync()
+        time.sleep(hold_s)
+        with self._lock:
+            self._fake(X.KeyRelease, keycode)
+            if shift_code:
+                self._fake(X.KeyRelease, shift_code)
+            self._d.sync()

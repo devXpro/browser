@@ -181,6 +181,11 @@ func (m *Manager) onEvent(s *Session, e worker.Event) {
 		if e.Decode(&pc) == nil {
 			m.notePage(s, mustJSON(pc))
 		}
+	case worker.EventFocus:
+		var f worker.Focus
+		if e.Decode(&f) == nil {
+			m.relayFocus(s, f)
+		}
 	case worker.EventDialog:
 		var d struct {
 			Type    string `json:"type"`

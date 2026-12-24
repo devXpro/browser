@@ -45,6 +45,9 @@ v1.18.0 refuses a tab document that names those symbols. An app older than that 
   (`GET /hub/v1/requests`) and posts back the result of each request (`requests: true` in the manifest).
 - **Live view.** A hand-off opens a live session for that one person. The hub authenticates the person's viewer
   and relays the screen and their pointer, keys and text between it and main; main relays them to the worker.
+  While the person controls the page, main also tells the viewer which kind of field has the focus and where (never
+  its value), so their phone raises the matching keyboard. The worker turns the person's wheel and typing into input
+  at a person's cadence: a wheel's notches some milliseconds apart, a pasted text key by key.
 - **The person's own look.** From the module's tab the person can open the browser's screen at any time. The
   person's input wins: while that screen is open, the assistant's page tools answer `waiting_for_human`, as during a
   hand-off; it closes with the person's Done, or 30 seconds after they left it. An assistant's hand-off during it

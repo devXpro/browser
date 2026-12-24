@@ -79,6 +79,7 @@ const (
 	EventRestarted   = "restarted" // the worker restarted its browser (memory, a crash) and reopened the tabs
 	EventStopped     = "stopped"   // the worker closed its browser cleanly (memory): the session ends, saved
 	EventFrameRate   = "live_frame_rate"
+	EventFocus       = "focus" // the focused field while the person controls the live view (JK)
 )
 
 // Timeouts main enforces (design §2: every op has one, 30 s by default, navigation 45 s).
@@ -156,6 +157,20 @@ type PageChanged struct {
 	URL   string `json:"url"`
 	Title string `json:"title"`
 	Tab   *int   `json:"tab"`
+}
+
+// Focus is a focus event: the kind of field that has the focus in the live view and its box (0..1 of the frame), or
+// Editable false. Never a value nor its length.
+type Focus struct {
+	Editable bool     `json:"editable"`
+	Kind     string   `json:"kind"`
+	Mode     string   `json:"mode"`
+	Enter    string   `json:"enter"`
+	OTP      bool     `json:"otp"`
+	X        *float64 `json:"x"`
+	Y        *float64 `json:"y"`
+	W        *float64 `json:"w"`
+	H        *float64 `json:"h"`
 }
 
 // Download is a download as the worker names it in its events and in downloads.list (open in the design).

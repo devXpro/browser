@@ -1,0 +1,28 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Fokus</title>
+<style>
+  html, body { margin: 0; background: #ffffff; font: 16px sans-serif; overflow: hidden; }
+  .f { position: absolute; box-sizing: border-box; margin: 0; }
+  iframe.f { border: 0; }
+</style></head><body>
+<input class="f" id="email" type="email" inputmode="email" enterkeyhint="next" aria-label="E-mail" style="left: 40px; top: 40px; width: 300px; height: 40px">
+<input class="f" id="tel" type="tel" aria-label="Telefon" style="left: 40px; top: 120px; width: 300px; height: 40px">
+<input class="f" id="num" inputmode="numeric" aria-label="Kwota" style="left: 40px; top: 200px; width: 300px; height: 40px">
+<input class="f" id="pw" type="password" aria-label="Hasło" style="left: 40px; top: 280px; width: 300px; height: 40px">
+<input class="f" id="otp" autocomplete="one-time-code" inputmode="numeric" aria-label="Kod" style="left: 40px; top: 360px; width: 300px; height: 40px">
+<button class="f" id="mover" style="left: 40px; top: 440px; width: 300px; height: 40px" onclick="setTimeout(() => document.getElementById('area').focus(), 300)">Przenieś</button>
+<textarea class="f" id="area" aria-label="Uwagi" style="left: 400px; top: 40px; width: 300px; height: 80px"></textarea>
+<div class="f" id="ce" contenteditable="true" aria-label="Edytor" style="left: 400px; top: 160px; width: 300px; height: 60px; border: 1px solid #888"></div>
+<input class="f" id="box" type="checkbox" aria-label="Zgoda" style="left: 400px; top: 260px; width: 40px; height: 40px">
+<input class="f" id="ro" readonly value="stałe" aria-label="Stałe" style="left: 400px; top: 320px; width: 300px; height: 40px">
+<div class="f" id="host" style="left: 400px; top: 400px; width: 300px; height: 40px"></div>
+<iframe class="f" id="same" src="/p/focus-inner.html" style="left: 760px; top: 40px; width: 400px; height: 200px" title="Ramka"></iframe>
+<iframe class="f" id="cross" style="left: 760px; top: 300px; width: 400px; height: 200px" title="Ramka obca"></iframe>
+<script>
+const input = document.createElement('input');
+input.type = 'url';
+input.setAttribute('aria-label', 'Adres');
+input.style.cssText = 'box-sizing: border-box; margin: 0; width: 300px; height: 40px';
+document.getElementById('host').attachShadow({ mode: 'open' }).appendChild(input);
+document.getElementById('cross').src = location.protocol + '//b.test:' + location.port + '/p/focus-inner.html';
+</script>
+</body></html>

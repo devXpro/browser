@@ -4,6 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import random
+from typing import Any
+
+KEY_GAP_MS = (45.0, 140.0)
+TYPE_BUDGET_MS = 6000.0
+# Texts up to this long go key by key with a gap drawn per key (all human: at least TYPE_BUDGET_MS / this apart);
+# longer ones in one call with one compressed delay, so the op ends within seconds.
+KEY_BY_KEY_MAX = 120
 
 
 class Pacing:
@@ -19,7 +26,19 @@ class Pacing:
         """Delay between keystrokes; long texts type faster so one op stays within a few seconds."""
         if not self.enabled or text_len == 0:
             return 0.0
-        return min(self._rng.uniform(45.0, 140.0), 6000.0 / text_len)
+        return min(self._rng.uniform(*KEY_GAP_MS), TYPE_BUDGET_MS / text_len)
+
+    async def type_into(self, field: Any, keyboard: Any, text: str) -> None:
+        """Types text into a field (a Locator) as a person: key by key, each gap drawn anew (one fixed delay for a
+        whole text is no person's). The first key goes through the field, which focuses it; the rest through the
+        keyboard, into whatever has the focus then, as a person's keys would."""
+        if not self.enabled or len(text) <= 1 or len(text) > KEY_BY_KEY_MAX:
+            await field.press_sequentially(text, delay=self.key_delay_ms(len(text)), timeout=30000)
+            return
+        await field.press_sequentially(text[0], timeout=30000)
+        for ch in text[1:]:
+            await asyncio.sleep(self.key_delay_ms(len(text)) / 1000)
+            await keyboard.type(ch)
 
     def click_hold_ms(self) -> float:
         return self._rng.uniform(40.0, 110.0) if self.enabled else 0.0

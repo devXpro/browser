@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import mimetypes
 import re
 import shutil
@@ -133,6 +134,39 @@ _FOCUSED_SENSITIVE_JS = (
   return document.hasFocus() && el && sensitive(el) ? el.value : null;
 }"""
 )
+# The focused field of one frame for the live view's keyboard (JK): its kind, input mode, Enter key and whether it
+# takes a one-time code, and its box in the frame's viewport; never its value nor its length. `f` is null when the
+# focus is not in this frame (or is in a child frame, which answers for itself), {editable: false} when it is on no
+# field. vw and vh are the frame's viewport.
+_FOCUS_JS = r"""() => {
+  const out = { vw: innerWidth, vh: innerHeight, f: null };
+  if (!document.hasFocus()) return out;
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (el instanceof HTMLIFrameElement || (el && el.tagName === 'FRAME')) return out;
+  const TYPES = { text: 'text', email: 'email', password: 'password', number: 'number', tel: 'tel', url: 'url',
+    search: 'search' };
+  let kind = null;
+  if (el instanceof HTMLInputElement) {
+    if (!el.readOnly && !el.disabled && Object.hasOwn(TYPES, el.type)) kind = TYPES[el.type];
+  } else if (el instanceof HTMLTextAreaElement) {
+    if (!el.readOnly && !el.disabled) kind = 'textarea';
+  } else if (el && (el.isContentEditable || ['textbox', 'searchbox'].includes(el.getAttribute('role')))) {
+    kind = 'other';
+  }
+  if (!kind) { out.f = { editable: false }; return out; }
+  const attr = (n) => (el.getAttribute(n) || '').trim().toLowerCase();
+  const mode = attr('inputmode');
+  const enter = attr('enterkeyhint');
+  const r = el.getBoundingClientRect();
+  out.f = { editable: true, kind,
+    mode: ['none', 'text', 'decimal', 'numeric', 'tel', 'search', 'email', 'url'].includes(mode) ? mode : '',
+    enter: ['enter', 'done', 'go', 'next', 'previous', 'search', 'send'].includes(enter) ? enter : '',
+    otp: /(^|\s)one-time-code(\s|$)/.test(attr('autocomplete')),
+    x: r.left, y: r.top, w: r.width, h: r.height };
+  return out;
+}"""
+FOCUS_KINDS = frozenset({"text", "email", "password", "number", "tel", "url", "search", "textarea", "other"})
 # The page's area on the display. The window sits at the display's top left; the page starts below whatever
 # toolbar the window keeps (Camoufox's hidden one; none in Chrome's kiosk window). Firefox puts a page it has not laid
 # out yet (a navigation's new page before its body comes) at 0, 0, inside the window's own bars: no place of a page,
@@ -976,6 +1010,63 @@ class BrowserSession:
                     self.redactor.add(page, text, origin, False, min_len=3, vault=False)
                 return
 
+    async def focus(self) -> dict[str, Any] | None:
+        """Where the active tab's focus is, for the person's keyboard in the live view (JK): {"editable": False}, or
+        the field's kind, input mode, Enter key, one-time-code flag and box (0..1 of the page's area), read in the
+        isolated world of every frame. Never a value nor its length. None when it cannot be told now (no tab, a
+        dialog, a frame that did not answer)."""
+        page = self._active
+        if page is None or page.is_closed() or page in self._dialogs:
+            return None
+
+        async def one(frame: Frame) -> Any:
+            try:
+                return await asyncio.wait_for(frame.evaluate(_FOCUS_JS), 1)
+            except Exception:
+                return None
+
+        frames = list(page.frames)
+        got = await asyncio.gather(*(one(f) for f in frames))
+        top = got[frames.index(page.main_frame)] if page.main_frame in frames else None
+        if not isinstance(top, dict) or not all(_num(top.get(k)) and top[k] > 0 for k in ("vw", "vh")):
+            return None
+        for frame, read in zip(frames, got, strict=True):
+            if not isinstance(read, dict) or not isinstance(f := read.get("f"), dict):
+                continue
+            if f.get("editable") is not True:
+                return {"editable": False}
+            if f.get("kind") not in FOCUS_KINDS or not all(_num(f.get(k)) for k in ("x", "y", "w", "h")):
+                return None
+            x, y = f["x"], f["y"]
+            if frame != page.main_frame:  # the frame's own viewport: where the frame sits on the page
+                try:
+                    el = await asyncio.wait_for(frame.frame_element(), 1)
+                    box = await asyncio.wait_for(el.bounding_box(), 1)
+                    await el.dispose()
+                except Exception:
+                    return None
+                if box is None:
+                    return None
+                x, y = x + box["x"], y + box["y"]
+            vw, vh = top["vw"], top["vh"]
+            left, right = _unit(x / vw), _unit((x + f["w"]) / vw)
+            up, down = _unit(y / vh), _unit((y + f["h"]) / vh)
+            out: dict[str, Any] = {
+                "editable": True,
+                "kind": f["kind"],
+                "otp": f.get("otp") is True,
+                "x": left,
+                "y": up,
+                "w": round(right - left, 4),
+                "h": round(down - up, 4),
+            }
+            for k in ("mode", "enter"):
+                if isinstance(f.get(k), str) and f[k]:
+                    out[k] = f[k]
+            return out
+        # No frame has a field focused; one that did not answer may have.
+        return {"editable": False} if all(isinstance(r, dict) for r in got) else None
+
     async def note_shown(self) -> None:
         """At the end of a hand-off: every value the person left in a password, card or code field of any tab is
         held for that tab."""
@@ -1176,7 +1267,7 @@ class BrowserSession:
             await self.pacing.pause()
             await self._human_move(page, loc)
             await loc.fill("", timeout=15000)
-            await loc.press_sequentially(text, delay=self.pacing.key_delay_ms(len(text)), timeout=30000)
+            await self.pacing.type_into(loc, page.keyboard, text)
             if submit:
                 await self.pacing.pause(0.1, 0.4)
                 await loc.press("Enter", timeout=10000)
@@ -1438,6 +1529,14 @@ async def _cancel_download(d: Any) -> None:
 
 def _amount(n: int) -> str:
     return f"{n >> 20} MiB" if n >= 1 << 20 else f"{n} bytes"
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _unit(v: float) -> float:
+    return round(min(1.0, max(0.0, v)), 4)
 
 
 def _partial_size(base: Path) -> int:

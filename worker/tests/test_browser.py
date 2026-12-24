@@ -12,6 +12,7 @@ import re
 import tarfile
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import WorkerProc, ref_of, snapshot, wait_tree
@@ -431,6 +432,91 @@ async def test_live_frames_and_xtest_click(main: FakeMain, pages: PageServer) ->
     assert stopped["frames"] > 0
     bad = await main.call_full("input.pointer", {"phase": "down", "x": 1.5, "y": 0.2})
     assert bad["error"]["code"] == "bad_request"
+
+
+FOCUS_KEYS = {"ev", "editable", "kind", "mode", "enter", "otp", "x", "y", "w", "h"}
+
+
+async def test_focus_reports_follow_the_persons_field(main: FakeMain, pages: PageServer) -> None:
+    """JK: while the person controls the screen, the worker says which kind of field has the focus and where, on
+    change only (after their clicks, keys and text, and when the page moves the focus itself), through frames and
+    shadow roots; never a value or its length, never while they only watch or after the screen closed."""
+    await goto(main, pages.url("/p/focus.html"))
+    for _ in range(50):  # both frames' fields are there
+        if (await snapshot(main)).count('searchbox "Szukaj"') == 2:
+            break
+        await asyncio.sleep(0.2)
+    main.clear_events("focus")
+    out = await main.call("live.start", {"fps": 5, "quality": 50})
+    width, height = out["w"], out["h"]
+    first = await main.wait_event("focus", timeout=5)
+    assert first == {"ev": "focus", "editable": False}, first
+    await asyncio.sleep(0.5)  # a person taps a page they see: Firefox takes no input before its first paint
+
+    async def tap(left: float, top: float, w: float, h: float) -> None:
+        x, y = (left + w / 2) / width, (top + h / 2) / height
+        await main.call("input.pointer", {"phase": "down", "x": x, "y": y})
+        await main.call("input.pointer", {"phase": "up", "x": x, "y": y})
+
+    async def focus_after(act: Any, **want: Any) -> dict[str, Any]:
+        main.clear_events("focus")
+        await act
+        ev = await main.wait_event("focus", timeout=5)
+        assert set(ev) <= FOCUS_KEYS, ev
+        assert {k: ev.get(k) for k in want} == want, ev
+        return ev
+
+    def near(ev: dict[str, Any], left: float, top: float, w: float, h: float) -> None:
+        got = (ev["x"], ev["y"], ev["w"], ev["h"])
+        exp = (left / width, top / height, w / width, h / height)
+        assert all(abs(a - b) < 0.01 for a, b in zip(got, exp, strict=True)), (got, exp)
+
+    ev = await focus_after(tap(40, 40, 300, 40), editable=True, kind="email", mode="email", enter="next", otp=False)
+    near(ev, 40, 40, 300, 40)
+    # Typing in the same field says nothing new; no value, nor its length, ever goes.
+    main.clear_events("focus")
+    await main.call("input.text", {"text": "sekret@poczta.pl"})
+    await asyncio.sleep(1.2)
+    assert not [e for e in main.events if e["ev"] == "focus"]
+    # A key: Tab takes the focus to the next field.
+    await focus_after(main.call("input.key", {"phase": "press", "key": "Tab", "code": "Tab"}), kind="tel")
+    await focus_after(tap(40, 360, 300, 40), kind="text", mode="numeric", otp=True)
+    await focus_after(tap(40, 200, 300, 40), kind="text", mode="numeric", otp=False)
+    await focus_after(tap(400, 40, 300, 80), kind="textarea")
+    await focus_after(tap(400, 160, 300, 60), kind="other")
+    await focus_after(tap(400, 260, 40, 40), editable=False)
+    await focus_after(tap(400, 80, 300, 30), kind="textarea")
+    await focus_after(tap(400, 320, 300, 40), editable=False)  # read-only
+    near(await focus_after(tap(400, 400, 300, 40), kind="url"), 400, 400, 300, 40)  # in a shadow root
+    ev = await focus_after(tap(780, 70, 200, 40), kind="search", enter="search")  # in a frame of the same site
+    near(ev, 780, 70, 200, 40)
+    ev = await focus_after(tap(780, 330, 200, 40), kind="search", enter="search")  # in another site's frame
+    near(ev, 780, 330, 200, 40)
+    # The page moves the focus itself: a poll sees it.
+    await tap(40, 440, 300, 40)
+    main.clear_events("focus")
+    ev = await main.wait_event("focus", timeout=5, kind="textarea")
+    assert set(ev) <= FOCUS_KEYS
+    # Last of the person's taps: Firefox's warning about a login on plain http opens under a password field.
+    ev = await focus_after(tap(40, 280, 300, 40), editable=True, kind="password", otp=False)
+    assert "mode" not in ev and "enter" not in ev
+    assert not [t for t in main.texts if '"ev":"focus"' in t and ("sekret" in t or "stałe" in t)]
+
+    # Watching: nothing, whatever the assistant focuses.
+    await main.call("live.start", {"fps": 5, "quality": 50, "watch": True})
+    main.clear_events("focus")
+    tree = await snapshot(main)
+    await main.call("page.click", {"ref": ref_of(tree, "textbox", "E-mail")})
+    await asyncio.sleep(1.5)
+    assert not [e for e in main.events if e["ev"] == "focus"]
+    # Control again: the field as it is now, at once.
+    await focus_after(main.call("live.start", {"fps": 5, "quality": 50}), kind="email")
+    # The screen closed: nothing either.
+    await main.call("live.stop")
+    main.clear_events("focus")
+    await main.call("page.click", {"ref": ref_of(tree, "textbox", "Telefon")})
+    await asyncio.sleep(1.5)
+    assert not [e for e in main.events if e["ev"] == "focus"]
 
 
 def _green(p: tuple[int, int, int]) -> bool:
