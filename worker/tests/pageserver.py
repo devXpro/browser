@@ -125,6 +125,19 @@ class _Handler(BaseHTTPRequestHandler):
         elif url.path == "/slow":
             time.sleep(float(q.get("ms", ["1000"])[0]) / 1000)
             self._send(200, b"<!doctype html><title>slow</title><p>slow done</p>", "text/html; charset=utf-8")
+        elif url.path == "/stall":
+            # A page the browser takes at once but cannot lay out for `ms` milliseconds: its head comes, then nothing
+            # until the body.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            try:
+                self.wfile.write(b"<!doctype html><html><head><title>stall</title>" + b" " * 2048)
+                self.wfile.flush()
+                time.sleep(float(q.get("ms", ["3000"])[0]) / 1000)
+                self.wfile.write(b"</head><body><p>stall done</p></body></html>")
+            except OSError:
+                return
         elif url.path.startswith("/p/"):
             page = PAGES / url.path[3:]
             if page.is_file() and page.parent == PAGES:

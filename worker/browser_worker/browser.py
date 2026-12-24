@@ -134,11 +134,15 @@ _FOCUSED_SENSITIVE_JS = (
 }"""
 )
 # The page's area on the display. The window sits at the display's top left; the page starts below whatever
-# toolbar the window keeps (Camoufox's hidden one; none in Chrome's kiosk window).
-VIEWPORT_JS = """() => [
-  typeof mozInnerScreenX === "number" ? mozInnerScreenX : 0,
-  typeof mozInnerScreenY === "number" ? mozInnerScreenY : outerHeight - innerHeight,
-  innerWidth, innerHeight]"""
+# toolbar the window keeps (Camoufox's hidden one; none in Chrome's kiosk window). Firefox puts a page it has not laid
+# out yet (a navigation's new page before its body comes) at 0, 0, inside the window's own bars: no place of a page,
+# so null, and the live view keeps the area it knows (L1: for 2 s it showed the bars and shifted the person's input).
+VIEWPORT_JS = """() => {
+  const bars = outerHeight - innerHeight;
+  if (typeof mozInnerScreenY !== "number") return [0, bars, innerWidth, innerHeight];
+  if (mozInnerScreenY + 1 < bars) return null;
+  return [mozInnerScreenX, mozInnerScreenY, innerWidth, innerHeight];
+}"""
 TITLE_MAX = 300
 URL_MAX = 2048
 DIALOG_MAX = 1024
@@ -1058,7 +1062,7 @@ class BrowserSession:
     async def viewport(self) -> tuple[int, int, int, int] | None:
         """Where the active tab's page sits on the display, (x, y, width, height) in display pixels: the live view
         captures that area only and maps the viewer's input into it. None while no page answers (no browser, a
-        dialog open, a busy page); the live view then keeps the area it had."""
+        dialog open, a busy page, a page not laid out yet); the live view then keeps the area it had."""
         page = self._active
         if self.ctx is None or page is None or page in self._dialogs or page.is_closed():
             return None

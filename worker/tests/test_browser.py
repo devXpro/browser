@@ -695,6 +695,27 @@ async def test_live_sends_frames_only_when_the_screen_changes(main: FakeMain, pa
         await main.call("live.stop")
 
 
+async def test_live_area_holds_while_a_new_page_is_not_laid_out(main: FakeMain, pages: PageServer) -> None:
+    """L1: a navigation's page that has come but is not laid out yet (no body) is placed at the window's top left by
+    Firefox, inside the browser's own bars. The live view took that for the page's area until it measured again: for
+    2 s the frames showed the bars above the page, and the person's input landed that much higher."""
+    await goto(main, pages.url("/p/edge.html"))
+    await main.call("live.start", {"fps": 10, "quality": 80, "watch": True})
+    nav = asyncio.ensure_future(main.call("page.navigate", {"url": pages.url("/stall?ms=6000")}))
+    try:
+        await asyncio.sleep(2.5)  # the stream measures the page's area again while the new page has no layout
+        while not main.frames.empty():
+            main.frames.get_nowait()
+        await main.call("live.start", {"fps": 10, "quality": 80, "watch": True})  # measured once more, and a frame
+        frame = await _frame(main)
+        # The old page stays on the screen until the new one paints: the frame is still all of edge.html's green.
+        assert _all_green(frame, (0.3, 0.0, 1.0, 0.04)), "the frame shows the browser's bars above the page"
+    finally:
+        with contextlib.suppress(Exception):
+            await nav
+        await main.call("live.stop")
+
+
 async def test_consistency(main: FakeMain, pages: PageServer) -> None:
     out = await goto(main, pages.url("/headers"))
     tree = await snapshot(main)
