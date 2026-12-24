@@ -9,7 +9,7 @@ name: Browser
 description: >-
   A real browser for your assistants: your own profile, logins through Vault, and a live view when a captcha, a code
   or a payment needs you.
-version: "1.0.2"
+version: "1.1.0"
 http:
   port: 8080
   health: /healthz
