@@ -192,7 +192,7 @@ func TestTheHandoffScreenReadsAsTheMockup(t *testing.T) {
 		r.Lead.Tone != "success" {
 		t.Fatalf("session: %+v", ses)
 	}
-	if len(r.Actions) != 2 || r.Actions[0].Title != "Открыть экран браузера" || r.Actions[0].Live != live ||
+	if len(r.Actions) != 2 || r.Actions[0].Title != "Открыть экран браузера" || !r.Actions[0].Plain() ||
 		r.Actions[1].Title != "Завершить" || r.Actions[1].Icon != "power" || r.Actions[1].Style != "destructive" ||
 		r.Actions[1].Confirm != "Завершить сессию? Профиль сохранится." {
 		t.Fatalf("session menu: %+v", r.Actions)
@@ -333,8 +333,9 @@ func TestTheOtherStatesReadAsTheMockups(t *testing.T) {
 	if r.Title != "Подтвердите на iPhone" || r.Lead.Symbol != "faceid" {
 		t.Fatalf("approve: %+v", r)
 	}
-	// The person's own screen: no card; the menu opens the same screen.
-	if doc := tab.Document(st["screen-open"]); doc.Attention != nil || doc.Sections[0].Rows[0].Actions[0].Live != live ||
+	// The person's own screen: no card; the menu posts, and the post gives the same screen while it is open (never
+	// an id drawn before it closed).
+	if doc := tab.Document(st["screen-open"]); doc.Attention != nil || !doc.Sections[0].Rows[0].Actions[0].Plain() ||
 		doc.RefreshAfter != 15 {
 		t.Fatalf("screen open: %+v", doc.Sections[0].Rows[0].Actions)
 	}

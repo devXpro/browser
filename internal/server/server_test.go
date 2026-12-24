@@ -1240,8 +1240,14 @@ func TestTheBrowserScreenFromTheTab(t *testing.T) {
 	if items := w.ob.Pending(10); len(items) != 0 {
 		t.Fatalf("an alert for the person's own screen: %+v", items)
 	}
-	if a, _ := tab.Find(*res.Document, "session", "state", "open"); a.Live != res.Live || res.Document.Attention != nil {
+	if a, _ := tab.Find(*res.Document, "session", "state", "open"); !a.Plain() || res.Document.Attention != nil {
 		t.Fatalf("the open screen in the tab: %+v %+v", a, res.Document.Attention)
+	}
+	// Posted again while it is open: the same screen, never a second one.
+	status, body = w.tabAction(alice, "session", "state", "open")
+	var again tabwire.TabActionResult
+	if status != http.StatusOK || json.Unmarshal(body, &again) != nil || again.Live != res.Live {
+		t.Fatalf("open again: %d %s", status, body)
 	}
 	ws := w.viewer(alice, res.Live)
 	if r, all := call(t, cs, "browser_snapshot", nil); r.IsError {
@@ -1307,8 +1313,10 @@ func TestTheHandoffInTheTab(t *testing.T) {
 		!strings.Contains(string(body), "Update the app") {
 		t.Fatalf("a posted live action: %d %s", status, body)
 	}
-	if a, _ := tab.Find(doc, "session", "state", "open"); a.Live != doc.Attention.Action.Live {
-		t.Fatalf("the menu's open during a hand-off is the card's screen: %+v", a)
+	status, body = w.tabAction(alice, "session", "state", "open")
+	var res tabwire.TabActionResult
+	if status != http.StatusOK || json.Unmarshal(body, &res) != nil || res.Live != doc.Attention.Action.Live {
+		t.Fatalf("the menu's open during a hand-off is the card's screen: %d %s", status, body)
 	}
 }
 

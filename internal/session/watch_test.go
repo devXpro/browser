@@ -484,3 +484,73 @@ func TestTheWatchScreenEnds(t *testing.T) {
 		t.Fatalf("the watch screen at the stop: %s", got)
 	}
 }
+
+// A restart of the browser for memory or after a crash is told once, with the screen's state, to the viewer that
+// watches when it happens (the page may be another one now) or to the next one within RestartNotice; another reason,
+// an old restart and a second viewer get nothing.
+func TestARestartIsToldOnTheScreen(t *testing.T) {
+	quiet := func(t *testing.T, v *watcher) {
+		t.Helper()
+		select {
+		case s := <-v.states:
+			t.Fatalf("a state nobody asked for: %s", s)
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	t.Run("to the viewer that watches", func(t *testing.T) {
+		e := setup(t, 2, nil)
+		start(t, e, alice, false)
+		id, err := e.m.OpenScreen(context.Background(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := watchLive(t, e, alice, id)
+		_ = e.hub.worker(alice).Event(map[string]any{"ev": "restarted", "reason": "crash", "tabs": 1})
+		if got := v.next(t); got != `{"reason":"crash","state":"watching","t":"state"}` {
+			t.Fatalf("the restart on the screen: %s", got)
+		}
+		quiet(t, v)
+	})
+	t.Run("to the next viewer, once", func(t *testing.T) {
+		e := setup(t, 2, nil)
+		start(t, e, alice, false)
+		_ = e.hub.worker(alice).Event(map[string]any{"ev": "restarted", "reason": "memory", "tabs": 1})
+		waitFor(t, "the restart", func() bool { return e.m.Status(alice).Restart != nil })
+		id, err := e.m.OpenScreen(context.Background(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := watchLive(t, e, alice, id)
+		if v.first != stateWatching {
+			t.Fatalf("the first state: %s", v.first)
+		}
+		if got := v.next(t); got != `{"reason":"memory","state":"watching","t":"state"}` {
+			t.Fatalf("the restart on the next screen: %s", got)
+		}
+		again := watchLive(t, e, alice, id)
+		quiet(t, again)
+	})
+	t.Run("not another reason, nor an old one", func(t *testing.T) {
+		clk := &fakeClock{t: time.Now()}
+		e := setup(t, 2, func(c *session.Config) { c.Now = clk.now })
+		start(t, e, alice, false)
+		w := e.hub.worker(alice)
+		_ = w.Event(map[string]any{"ev": "restarted", "reason": "something", "tabs": 1})
+		waitFor(t, "the restart", func() bool { return e.m.Status(alice).Restart != nil })
+		id, err := e.m.OpenScreen(context.Background(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := watchLive(t, e, alice, id)
+		quiet(t, first)
+		_ = first.ws.Close(websocket.StatusNormalClosure, "")
+		waitFor(t, "no viewer", func() bool { return e.m.Status(alice).Live.State == session.LiveWaiting })
+		_ = w.Event(map[string]any{"ev": "restarted", "reason": "memory", "tabs": 1})
+		waitFor(t, "the memory restart", func() bool {
+			r := e.m.Status(alice).Restart
+			return r != nil && r.Reason == "memory"
+		})
+		clk.add(session.RestartNotice + time.Second)
+		quiet(t, watchLive(t, e, alice, id))
+	})
+}

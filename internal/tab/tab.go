@@ -335,10 +335,10 @@ func session(t tr, v View) tabwire.TabSection {
 		if v.Incognito {
 			row.Badge = &contract.TabBadge{Text: t.s("badge.incognito"), Tone: contract.ToneNeutral}
 		}
+		// Always posted, never the open screen's id: a screen nobody looks at closes after ScreenGrace, and an id the
+		// tab drew before that is gone when the person taps it. The post gives the open screen (its grace anew) or a
+		// new one (TabActionResult.live).
 		open := tabwire.TabAction{ID: ActOpen, Title: t.s("act.screen"), Icon: "screen"}
-		if v.LiveSession != "" && (v.LiveState == "waiting" || v.LiveState == "viewing") {
-			open.Live = v.LiveSession // the screen that is open already; else a post opens one (TabActionResult.live)
-		}
 		confirm := t.s("confirm.end")
 		if v.Incognito {
 			confirm = t.s("confirm.end.incognito")

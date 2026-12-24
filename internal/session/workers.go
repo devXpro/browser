@@ -545,13 +545,45 @@ func (m *Manager) noteRestart(s *Session, reason string, tabs int, lost []string
 	s.Notes = append(s.Notes, text)
 	s.NotReopened = nil
 	s.Restart = &Restart{Reason: safeReason(reason), At: m.now()}
+	s.restartShown = false
 	for _, u := range lost[:min(len(lost), maxNotReopened)] {
 		if u != "" {
 			s.NotReopened = append(s.NotReopened, untrusted.URL(u))
 		}
 	}
+	var v *viewer
+	if s.Live != nil && !s.Live.done() {
+		v = s.Live.viewer
+	}
 	m.mu.Unlock()
 	m.log.Warn("the worker restarted its browser", "session", s.ID, "reason", safeReason(reason), "tabs", tabs)
+	if v != nil {
+		m.restartNotice(s, v) // the person watches now; else the next viewer within RestartNotice is told
+	}
+}
+
+// RestartNotice is how long after a restart of the browser the next screen's viewer is told of it.
+const RestartNotice = 10 * time.Minute
+
+// restartNotice tells viewer v once, with the screen's state, that the browser restarted for memory or after a crash
+// (the reasons the viewers know: `memory`, `crash`), when no viewer was told of the last restart yet and it is
+// recent. The page the person sees may be another one now: the tabs came back as the assistant put them.
+func (m *Manager) restartNotice(s *Session, v *viewer) {
+	m.mu.Lock()
+	r, l := s.Restart, s.Live
+	due := r != nil && !s.restartShown && (r.Reason == "memory" || r.Reason == "crash") &&
+		m.now().Sub(r.At) < RestartNotice && l != nil && l.viewer == v && !l.done()
+	state := "live"
+	if due {
+		s.restartShown = true
+		if l.Kind == KindWatch {
+			state = "watching"
+		}
+	}
+	m.mu.Unlock()
+	if due {
+		sendState(v, state, r.Reason)
+	}
 }
 
 // warsaw is the family's time zone: times the person reads are Warsaw time.

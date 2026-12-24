@@ -187,6 +187,9 @@ type Session struct {
 	NotReopened []string
 	// Restart is the browser's last restart (noteRestart).
 	Restart *Restart
+	// restartShown: a screen's viewer was told of Restart (restartNotice); until then the next one is, within
+	// RestartNotice.
+	restartShown bool
 	// releasedBy is the hub's reason of its release, for Ended.By; stoppedBy who stopped it (StoppedBy*).
 	releasedBy string
 	stoppedBy  string

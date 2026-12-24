@@ -612,6 +612,7 @@ func (m *Manager) ServeLive(w http.ResponseWriter, r *http.Request) {
 	default:
 		sendState(v, "live", "")
 	}
+	m.restartNotice(s, v)
 	m.spawn(func() { m.writeFrames(v) }) // after the meta: the viewer sizes its frame before the first one
 	m.spawn(func() { m.metaLoop(s, v) })
 	m.readViewer(r.Context(), s, v, conn)
