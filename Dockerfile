@@ -139,6 +139,8 @@ ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY vendor/ vendor/
+# manifest.go embeds hub-module.yaml: main says the manifest's version.
+COPY manifest.go hub-module.yaml ./
 COPY cmd/ cmd/
 COPY internal/ internal/
 RUN go build -trimpath -ldflags="-s -w" -o /out/browser ./cmd/browser

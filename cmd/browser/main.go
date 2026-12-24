@@ -17,7 +17,9 @@ import (
 	_ "time/tzdata" // the image has no zoneinfo
 
 	"github.com/devXpro/family-hub/pkg/contract"
+	"go.yaml.in/yaml/v3"
 
+	"github.com/devXpro/browser"
 	"github.com/devXpro/browser/internal/hubapi"
 	"github.com/devXpro/browser/internal/hubauth"
 	"github.com/devXpro/browser/internal/hubreq"
@@ -31,7 +33,24 @@ import (
 	"github.com/devXpro/browser/internal/worker"
 )
 
-var version = "1.0.0"
+// version is the module's version: set at build time (-ldflags "-X main.version=…"), else version: of the embedded
+// hub-module.yaml, the one place a release changes.
+var version string
+
+// moduleVersion is version, or the manifest's. It reads only version:, not contract.Parse: the contract package this
+// module vendors predates workers, tunnel and requests, and would refuse the manifest.
+func moduleVersion() string {
+	if version != "" {
+		return version
+	}
+	var m struct {
+		Version string `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(browser.Manifest, &m); err == nil && m.Version != "" {
+		return m.Version
+	}
+	return "unknown"
+}
 
 const (
 	listenAddr = ":8080"   // http.port in hub-module.yaml
@@ -39,6 +58,7 @@ const (
 )
 
 func main() {
+	version = moduleVersion()
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
 		log.Error("browser stopped", "err", err)
