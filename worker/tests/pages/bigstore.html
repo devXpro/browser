@@ -1,0 +1,18 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Duży zapis</title></head><body>
+<p id="out">zapisuję</p>
+<script>
+// Stores `mb` megabytes of random bytes in IndexedDB (random: they do not compress).
+const mb = Number(new URLSearchParams(location.search).get('mb') || '3');
+const req = indexedDB.open('big', 1);
+req.onupgradeneeded = () => req.result.createObjectStore('kv');
+req.onsuccess = () => {
+  const tx = req.result.transaction('kv', 'readwrite');
+  for (let i = 0; i < mb; i++) {
+    const a = new Uint8Array(1 << 20);
+    for (let j = 0; j < a.length; j += 65536) crypto.getRandomValues(a.subarray(j, j + 65536));
+    tx.objectStore('kv').put(a, 'k' + i);
+  }
+  tx.oncomplete = () => { document.title = 'zapisane'; document.getElementById('out').textContent = 'zapisane'; };
+};
+</script>
+</body></html>

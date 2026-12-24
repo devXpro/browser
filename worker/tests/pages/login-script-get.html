@@ -1,0 +1,14 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Logowanie skryptem</title></head><body>
+<form id="f" action="/login">
+  <label>Login <input name="login" type="text" autocomplete="username"></label>
+  <label>Hasło <input name="haslo" type="password" autocomplete="current-password"></label>
+  <button type="button" onclick="document.getElementById('f').submit()">Zaloguj</button>
+</form>
+<script>
+// The site's own script sends the form with form.submit(), which fires no submit event: a GET with the login in
+// the URL.
+document.querySelector('[name=haslo]').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('f').submit();
+});
+</script>
+</body></html>

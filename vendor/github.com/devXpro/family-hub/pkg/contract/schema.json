@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/devXpro/family-hub/pkg/contract/schema.json",
+  "title": "Family Hub module manifest (hub-module.yaml), contract 1",
+  "description": "Editor help only; the authority is contract.Parse and contract.Validate (docs/CONTRACT.md).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "id", "name", "http", "tools"],
+  "properties": {
+    "contract": { "const": 1, "description": "The contract version." },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$", "description": "The module id; the MCP URL is https://<hub>/mcp/<id>." },
+    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "description": { "type": "string", "maxLength": 200 },
+    "version": { "type": "string" },
+    "http": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "health", "mcp"],
+      "properties": {
+        "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+        "health": { "$ref": "#/$defs/path", "description": "GET, no identity, 200 once ready, no data in the answer." },
+        "mcp": { "$ref": "#/$defs/path", "description": "MCP Streamable HTTP, revision 2025-06-18 or later." },
+        "api": {
+          "$ref": "#/$defs/path",
+          "pattern": "^/[^/]",
+          "not": { "pattern": "/$" },
+          "description": "Optional app API for native apps, at https://<hub>/api/<id>/... (scope app); <api>/public/... is reached without a person (X-Hub-Public). Must not overlap health or mcp."
+        }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "access"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "access": { "enum": ["read", "write"] }
+        }
+      }
+    },
+    "processes": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,20}$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command"],
+        "properties": {
+          "command": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "volume": { "type": "boolean", "description": "A writable /data." },
+        "database": { "enum": ["", "mongo", "postgres"] }
+      }
+    },
+    "egress": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$" }
+    },
+    "setup": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/field",
+        "allOf": [
+          { "not": { "required": ["seal"], "properties": { "seal": { "const": "device" } } } },
+          { "not": { "required": ["type"], "properties": { "type": { "enum": ["datetime", "textarea", "emoji", "choice", "people"] } } } },
+          { "not": { "required": ["options"] } }
+        ],
+        "description": "Setup refuses seal: device (the web app fills the setup, and it cannot seal to a device), the types datetime, textarea, emoji, choice and people, and options (forms only)."
+      }
+    },
+    "setup_scope": {
+      "enum": ["account", "person"],
+      "description": "account (the default): one setup per account, set by its owner. person: each person sets their own; needs person_delete: true."
+    },
+    "setup_steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "note": {
+            "type": "object",
+            "required": ["en"],
+            "additionalProperties": { "type": "string", "maxLength": 300 }
+          }
+        }
+      }
+    },
+    "setup_errors": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["en"],
+        "additionalProperties": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$", "not": { "enum": ["HUB_KEK", "HUB_DB_URL"] } }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory": { "type": "string", "pattern": "^[0-9]{1,12}[kmgKMG]?$", "description": "At most 2g; the default is 512m." },
+        "cpus": { "type": "number", "minimum": 0, "maximum": 2, "description": "The default is 1." },
+        "pids": { "type": "integer", "minimum": 0, "maximum": 1024, "description": "The default is 256." }
+      }
+    },
+    "legacy_rest": { "type": "boolean", "deprecated": true, "description": "Ignored. Accepted so that manifests that still carry it parse; leave it out." },
+    "person_delete": {
+      "type": "boolean",
+      "description": "Serve DELETE /hub/v1/person/{person}: the hub erases a person who was removed or deactivated."
+    },
+    "notify": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["alert", "call", "confirm"] },
+      "description": "What the module may send to people's devices (alerts, calls, confirmations): serve GET /hub/v1/outbox, POST /hub/v1/outbox/ack and POST /hub/v1/notify/result."
+    },
+    "tab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "icon"],
+      "description": "A tab of the module's own in the hub's apps: serve GET /hub/v1/tab and POST /hub/v1/tab/action.",
+      "properties": {
+        "title": {
+          "type": "object",
+          "required": ["en"],
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 20 }
+        },
+        "icon": {
+          "enum": ["airplane", "alarm", "banknote", "bell", "bolt", "book", "calendar", "car", "cart", "chart",
+            "checklist", "clock", "creditcard", "doc", "dumbbell", "folder", "fork", "gear", "heart", "house", "leaf",
+            "list", "mail", "map", "message", "pawprint", "people", "person", "phone", "photo", "pill", "plus", "school", "star",
+            "wallet", "done", "failed", "skipped", "attention", "waiting", "laptop", "server", "link", "key", "faceid",
+            "pencil", "trash", "eye", "checkmark", "pause", "play", "pin", "qrcode", "reset", "disconnect"]
+        }
+      }
+    },
+    "forms": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 20,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+      "description": "Module forms, form id -> form, opened by a tab action's form; serve GET and POST /hub/v1/forms/{form}. Needs tab.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "fields"],
+        "properties": {
+          "title": { "$ref": "#/$defs/texts", "additionalProperties": { "maxLength": 40 } },
+          "description": { "$ref": "#/$defs/texts", "additionalProperties": { "maxLength": 300 } },
+          "submit": { "$ref": "#/$defs/texts", "additionalProperties": { "maxLength": 24 }, "description": "The submit button's label; absent: the hub's \"Save\"." },
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": { "$ref": "#/$defs/field", "not": { "required": ["step"] } },
+            "description": "Fields of the setup form's kind, without step, or of type datetime (RFC 3339 with the UTC offset), textarea, emoji, choice or people (the last three take options; datetime, emoji, choice and people take no autocomplete); labels of at most 60 characters."
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "path": { "type": "string", "pattern": "^/", "not": { "pattern": "^/hub(/|$)" } },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label", "type"],
+      "description": "A field of the setup form or of a module form.",
+      "if": { "required": ["type"], "properties": { "type": { "enum": ["datetime", "emoji", "choice", "people"] } } },
+      "then": { "not": { "required": ["autocomplete"] } },
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+        "label": {
+          "type": "object",
+          "required": ["en"],
+          "additionalProperties": { "type": "string" }
+        },
+        "type": { "enum": ["text", "secret", "sealed", "datetime", "textarea", "emoji", "choice", "people"], "description": "datetime, textarea, emoji, choice and people only in a form, never in setup." },
+        "required": { "type": "boolean" },
+        "step": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "One of setup_steps[].id; only in setup, and only with setup_steps." },
+        "seal": { "enum": ["module", "device"], "description": "Only with type sealed: sealed to the module's key (module, the default) or to the person's own phone (device, only in a module form)." },
+        "autocomplete": {
+          "enum": ["name", "given-name", "family-name", "email", "tel", "url", "username", "current-password",
+            "new-password", "one-time-code", "organization", "street-address", "address-level2", "postal-code",
+            "country-name", "bday"],
+          "description": "An autofill hint (contract.AutocompleteTokens); current-password and new-password only on a secret or sealed field."
+        },
+        "scan": {
+          "enum": ["qr"],
+          "description": "A text field of a module form only: the iPhone app offers its camera and puts a scanned QR code's text into the field."
+        },
+        "pins": {
+          "enum": ["receiver"],
+          "description": "A text field of a module form only, one per form: the fingerprint of a receiver being paired; the phone checks the module's next trust confirmation against it."
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/option" },
+          "description": "Static options of a choice or people field of a module form (a choice needs them unless the module sends them per opening, which replaces these)."
+        },
+        "help": {
+          "$ref": "#/$defs/texts",
+          "additionalProperties": { "maxLength": 120 },
+          "description": "One line of plain text the apps draw under the input, and its accessibility hint."
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "description": "The value sent." },
+        "label": { "$ref": "#/$defs/texts", "additionalProperties": { "maxLength": 60 } },
+        "emoji": { "type": "string", "maxLength": 16, "description": "Optional, before the label." }
+      }
+    },
+    "texts": {
+      "type": "object",
+      "required": ["en"],
+      "propertyNames": { "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$" },
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  }
+}

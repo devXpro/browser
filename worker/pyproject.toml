@@ -1,0 +1,57 @@
+[project]
+name = "browser-worker"
+version = "0.1.0"
+description = "The Family Hub browser module's worker: one real browser under Xvfb, driven by the module's main process."
+requires-python = ">=3.14"
+license = "MIT"
+# Pinned dependencies live in requirements/*.lock (one lock per engine); the image installs them with hashes.
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["browser_worker", "browser_worker.engines"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF", "S", "PL", "C4", "PIE", "RET", "TRY"]
+ignore = [
+  "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004",  # op handlers are long and take many args by nature
+  "TRY003", "TRY300", "TRY301", "TRY400",  # error messages are written at the raise site on purpose
+  "S101",  # asserts state internal invariants
+  "S110",  # suppressed errors are deliberate in best-effort cleanup
+  "RUF001", "RUF003",  # Polish and other non-ASCII text in tests
+  "PLC0415",  # engines are imported lazily: the image carries only one of them
+  "PLR0917",  # constructors wire many collaborators
+  "ASYNC109",  # timeouts are op arguments of the protocol
+  "ASYNC230",  # small file writes on tmpfs are fine on the loop
+  "ASYNC240",  # pathlib calls on tmpfs are fine on the loop
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "PLR", "ASYNC", "B011"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unreachable = true
+packages = ["browser_worker"]
+
+[[tool.mypy.overrides]]
+module = ["Xlib", "Xlib.*", "mss", "mss.*", "publicsuffixlist", "camoucat", "camoucat.*", "camoucat_pin"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider -ra"
+markers = [
+  "browser: needs Xvfb and the engine (runs in the worker image)",
+]

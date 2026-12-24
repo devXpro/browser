@@ -1,0 +1,6 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Okna</title></head><body>
+<button onclick="alert('Uwaga!'); document.getElementById('out').textContent = 'alert zamknięty'">Alert</button>
+<button onclick="document.getElementById('out').textContent = 'confirm: ' + confirm('Na pewno?')">Potwierdź</button>
+<button onclick="document.getElementById('out').textContent = 'prompt: ' + prompt('Jak masz na imię?', 'Ala')">Zapytaj</button>
+<p id="out">nic</p>
+</body></html>

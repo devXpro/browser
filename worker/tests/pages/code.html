@@ -1,0 +1,13 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Kod</title></head><body>
+<form id="f"><label>Kod SMS <input id="sms" name="sms" inputmode="numeric"></label><button>Potwierdź</button></form>
+<p id="out">czekam</p>
+<script>
+// The field goes away and the page repeats the code in its text.
+document.getElementById('f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = document.getElementById('sms').value;
+  document.getElementById('f').remove();
+  document.getElementById('out').textContent = 'Przyjęto kod ' + v;
+});
+</script>
+</body></html>

@@ -1,0 +1,16 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Podgląd</title>
+<style>
+  html, body { margin: 0; background: #ffffff; font: 16px sans-serif; }
+  #target { position: absolute; left: 300px; top: 160px; width: 160px; height: 120px; background: #ff00ff; border: 0; color: #fff; }
+  #field { position: absolute; left: 600px; top: 180px; width: 320px; height: 40px; font-size: 20px; }
+  #spacer { height: 3000px; }
+</style></head><body>
+<button id="target" onclick="this.dataset.n = (+this.dataset.n || 0) + 1; document.getElementById('status').textContent = 'kliknięto ' + this.dataset.n">Cel</button>
+<input id="field" aria-label="Pole tekstowe" onkeydown="if (event.key === 'Enter') document.getElementById('status').textContent = 'enter: ' + this.value">
+<p id="status" role="status" style="position:absolute; left: 20px; top: 20px">czeka</p>
+<p id="scroll" style="position:fixed; left: 20px; top: 60px">przewinięcie 0</p>
+<div id="spacer"></div>
+<script>
+addEventListener('scroll', () => { document.getElementById('scroll').textContent = 'przewinięcie ' + (scrollY > 0 ? 'tak' : '0'); });
+</script>
+</body></html>

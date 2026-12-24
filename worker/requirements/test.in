@@ -1,0 +1,3 @@
+# What the test stage of the image adds on top of an engine lock.
+pytest==9.2.0
+pytest-asyncio==1.5.0

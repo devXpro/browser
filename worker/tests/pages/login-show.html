@@ -1,0 +1,45 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Logowanie z podglądem</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; }
+  #f { position: absolute; left: 20px; top: 20px; }
+  #pw { position: absolute; left: 20px; top: 120px; width: 600px; height: 64px; font: 40px monospace;
+        border: 1px solid #888; padding: 0 8px; color: #000; background: #fff; }
+  #show { position: absolute; left: 660px; top: 130px; }
+  #echo { position: absolute; left: 20px; top: 220px; }
+  #probe { position: absolute; left: 20px; top: 280px; }
+  #probe-out { position: absolute; left: 140px; top: 268px; }
+</style></head><body>
+<form id="f">
+  <label>Login <input name="login" type="text" autocomplete="username"></label>
+  <button type="submit">Zaloguj</button>
+</form>
+<input id="pw" name="haslo" type="password" form="f" aria-label="Hasło">
+<button id="show" onclick="toggle()">Pokaż hasło</button>
+<button id="flip" style="position:absolute; left:900px; top:130px"
+  onclick="const p = document.getElementById('pw'); p.type = p.type === 'password' ? 'text' : 'password'">Przełącz</button>
+<button id="hide" style="position:absolute; left:800px; top:130px"
+  onclick="document.getElementById('echo').textContent = ''; document.title = 'Logowanie z podglądem'">Ukryj</button>
+<p id="echo"></p>
+<input id="note" aria-label="Notatka" style="position:absolute; left:20px; top:360px; width:600px; height:64px;
+  font: 40px monospace; border: 1px solid #888; padding: 0 8px; color: #000; background: #fff">
+<button id="probe" onclick="document.getElementById('probe-out').textContent = 'strażnik: ' + typeof window.__fhPwGuard">Sprawdź</button>
+<p id="probe-out"></p>
+<script>
+let saved = '';
+const pwField = document.getElementById('pw');
+document.getElementById('f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saved = pwField.value;
+});
+// A framework puts its own state back into the field after the worker cleared it.
+pwField.addEventListener('input', () => {
+  if (pwField.value === '' && saved) setTimeout(() => { pwField.value = saved; }, 300);
+});
+function toggle() {
+  const pw = document.getElementById('pw');
+  pw.type = pw.type === 'password' ? 'text' : 'password';
+  document.getElementById('echo').textContent = 'Pokazano: ' + pw.value;
+  document.title = 'Hasło ' + pw.value;
+}
+</script>
+</body></html>

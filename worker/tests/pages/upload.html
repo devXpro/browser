@@ -1,0 +1,15 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Wysyłanie</title></head><body>
+<label>Plik <input id="file" type="file"></label>
+<button id="pick" onclick="document.getElementById('hidden').click()">Wybierz dokument</button>
+<input id="hidden" type="file" style="display:none">
+<p id="out">brak pliku</p>
+<script>
+for (const id of ['file', 'hidden']) {
+  document.getElementById(id).addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    const text = await f.text();
+    document.getElementById('out').textContent = `${id}: ${f.name} ${f.size} ${text.slice(0, 12)}`;
+  });
+}
+</script>
+</body></html>

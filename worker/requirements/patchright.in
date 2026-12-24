@@ -1,0 +1,3 @@
+# Chrome stable + Patchright engine (Chromium-based).
+-r base.in
+patchright==1.64.4

@@ -1,0 +1,18 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Klawisze</title></head><body>
+<input id="i">
+<p id="out">czekam</p>
+<script>
+// Synthetic keypress events from the page's own script (SR2 round 3, R3-I2): a content process must survive them.
+const i = document.getElementById('i');
+i.addEventListener('keypress', () => {});
+i.dispatchEvent(new KeyboardEvent('keypress', { bubbles: true, cancelable: true }));
+document.body.dispatchEvent(new KeyboardEvent('keypress', { bubbles: true }));
+i.dispatchEvent(new KeyboardEvent('keypress', { key: 'a', charCode: 97, bubbles: true }));
+setTimeout(() => {
+  i.focus();
+  i.dispatchEvent(new KeyboardEvent('keypress', { bubbles: true, cancelable: true }));
+  document.dispatchEvent(new KeyboardEvent('keypress'));
+  document.getElementById('out').textContent = 'przeżyło';
+}, 100);
+</script>
+</body></html>

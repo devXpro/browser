@@ -1,0 +1,5 @@
+# Test and lint tools. Installed in the test image stage and in the developer venv, never in the shipped image.
+pytest==9.2.0
+pytest-asyncio==1.5.0
+ruff==0.17.8
+mypy==2.5.0

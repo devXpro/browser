@@ -1,0 +1,10 @@
+{
+  "policies": {
+    "PrintingEnabled": false,
+    "DisableDeveloperTools": true,
+    "BlockAboutConfig": true,
+    "WebsiteFilter": {
+      "Block": ["file:///*"]
+    }
+  }
+}

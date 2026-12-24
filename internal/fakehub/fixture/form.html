@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture form</title></head>
+<body>
+<h1>Order form</h1>
+<p><label>Name <input id="name" name="name" type="text"></label></p>
+<p><label>Colour <select id="colour" name="colour"><option>red</option><option>green</option><option>blue</option></select></label></p>
+<p><button id="send" type="button">Send</button></p>
+<p id="out">nothing sent</p>
+<script>
+document.getElementById("send").addEventListener("click", function () {
+  var name = document.getElementById("name").value;
+  var colour = document.getElementById("colour").value;
+  document.getElementById("out").textContent = "sent: " + name + " / " + colour;
+});
+</script>
+</body>
+</html>

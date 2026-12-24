@@ -1,0 +1,8 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Przekierowanie</title></head><body>
+<a id="go" href="#">Przejdź</a>
+<script>
+const to = new URLSearchParams(location.search).get('to');
+document.getElementById('go').href = to;
+if (new URLSearchParams(location.search).get('auto') === '1') location.href = to;
+</script>
+</body></html>

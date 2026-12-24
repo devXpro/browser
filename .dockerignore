@@ -1,0 +1,13 @@
+.git
+bin
+dist
+*.test
+coverage.out
+docs
+.venv
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache

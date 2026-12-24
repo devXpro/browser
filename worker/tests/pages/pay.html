@@ -1,0 +1,13 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Płatność</title></head><body>
+<label>Imię <input id="name"></label>
+<label>Numer karty <input id="cardnum" autocomplete="cc-number"></label>
+<label>Data ważności <input id="exp" autocomplete="cc-exp"></label>
+<label>CVC <input id="cvc" name="cvc"></label>
+<label>CVV2 <input id="cvv2" type="number" name="cvv2"></label>
+<label>Kod SMS <input id="sms"></label>
+<input id="otp" autocomplete="one-time-code" aria-label="Kod jednorazowy">
+<label>Pokazane hasło <input id="shownpw" name="password"></label>
+<p id="sum">brak</p>
+<button onclick="document.getElementById('sum').textContent = 'Karta: ' + document.getElementById('cardnum').value;
+  document.title = 'Płatność, kod ' + document.getElementById('otp').value">Podsumuj</button>
+</body></html>

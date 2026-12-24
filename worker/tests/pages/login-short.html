@@ -1,0 +1,11 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Logowanie krótkie</title></head><body>
+<form method="post" action="/login">
+  <label>Login <input name="login" type="text" autocomplete="username"></label>
+  <label>Hasło <input id="pw" name="haslo" type="password" autocomplete="current-password"></label>
+  <button type="submit">Zaloguj</button>
+</form>
+<script>
+// The page cuts what goes into the password field to 6 characters.
+document.getElementById('pw').addEventListener('input', (e) => { e.target.value = e.target.value.slice(0, 6); });
+</script>
+</body></html>

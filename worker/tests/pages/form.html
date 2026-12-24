@@ -1,0 +1,22 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Formularz</title></head><body>
+<h1>Zamówienie</h1>
+<form id="f">
+  <label>Imię <input name="name" type="text"></label>
+  <label>E-mail <input name="email" type="email"></label>
+  <label>Miasto <select name="city"><option value="">--</option><option value="wro">Wrocław</option><option value="krk">Kraków</option></select></label>
+  <label><input name="terms" type="checkbox"> Akceptuję regulamin</label>
+  <label>Uwagi <textarea name="notes"></textarea></label>
+  <button type="submit">Wyślij</button>
+</form>
+<p id="result" role="status">brak</p>
+<button id="later" onclick="setTimeout(() => { document.getElementById('late').textContent = 'Gotowe po chwili'; }, 1500)">Później</button>
+<p id="late"></p>
+<a href="/p/form.html?second=1">Druga strona</a>
+<script>
+document.getElementById('f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const d = new FormData(e.target);
+  document.getElementById('result').textContent =
+    `wysłano: ${d.get('name')}|${d.get('email')}|${d.get('city')}|${d.get('terms') ? 'tak' : 'nie'}|${d.get('notes')}`;
+});
+</script></body></html>

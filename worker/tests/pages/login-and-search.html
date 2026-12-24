@@ -1,0 +1,18 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Logowanie i szukajka</title></head><body>
+<form id="login">
+  <label>E-mail <input name="email" type="email" autocomplete="username"></label>
+  <label>Hasło <input name="pw" type="password"></label>
+  <button type="submit">Zaloguj</button>
+</form>
+<p id="msg"></p>
+<form id="search" action="/p/form.html" role="search">
+  <label>Szukaj <input name="q" type="search"></label>
+  <button type="submit">Szukaj</button>
+</form>
+<script>
+document.getElementById('login').addEventListener('submit', (e) => {
+  e.preventDefault();
+  document.getElementById('msg').textContent = 'Zalogowano w tle';
+});
+</script>
+</body></html>

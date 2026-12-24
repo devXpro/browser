@@ -1,0 +1,19 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Krawędź</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #00ff00; font: 16px sans-serif; overflow: hidden; }
+  #field { position: absolute; left: 20px; top: 60px; width: 300px; height: 32px; font-size: 18px; }
+</style></head><body>
+<p id="status" role="status" style="position:absolute; left: 20px; top: 4px; margin: 0">czeka</p>
+<input id="field" aria-label="Pole" autocomplete="off">
+<p id="keys" role="log" style="position:absolute; left: 20px; top: 100px; margin: 0">klawisze:</p>
+<script>
+// Where a pointer lands, in the page's own pixels; which keys the page gets; whether its own menu was asked for.
+const status = document.getElementById('status');
+addEventListener('mousedown', (e) => { status.textContent = 'down ' + e.button + ' ' + e.clientX + ' ' + e.clientY; });
+addEventListener('contextmenu', (e) => { status.textContent = 'menu ' + e.clientX + ' ' + e.clientY; });
+addEventListener('keydown', (e) => {
+  const k = document.getElementById('keys');
+  k.textContent = (k.textContent + ' ' + (e.ctrlKey ? 'C-' : '') + e.key).slice(-400);
+});
+</script>
+</body></html>

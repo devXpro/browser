@@ -1,0 +1,14 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Cień</title></head><body>
+<fh-card></fh-card>
+<script>
+customElements.define('fh-card', class extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({mode: 'open'});
+    root.innerHTML = `<button id="b">Przycisk w cieniu</button><input aria-label="Pole w cieniu"><span id="s">pusto</span>`;
+    root.getElementById('b').onclick = () => {
+      root.getElementById('s').textContent = 'cień: ' + root.querySelector('input').value;
+    };
+  }
+});
+</script>
+</body></html>

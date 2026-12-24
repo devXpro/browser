@@ -1,0 +1,8 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>krótki</title></head><body>
+<p>Długie teksty</p>
+<button onclick="alert('A'.repeat(5000))">Długi alert</button>
+<script>
+document.title = 'T'.repeat(50000);
+history.replaceState(null, '', location.pathname + '?q=' + 'u'.repeat(5000));
+</script>
+</body></html>

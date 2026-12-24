@@ -1,0 +1,8 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Ramki</title></head><body>
+<h1>Strona z ramkami</h1>
+<iframe id="same" src="/p/frame-inner.html?who=same" width="400" height="150" title="Ramka ta sama"></iframe>
+<iframe id="cross" width="400" height="150" title="Ramka obca"></iframe>
+<script>
+document.getElementById('cross').src = location.protocol + '//b.test:' + location.port + '/p/frame-inner.html?who=cross';
+</script>
+</body></html>

@@ -1,0 +1,16 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Logowanie z pułapką</title></head><body>
+<form method="post" action="/login">
+  <label>Login <input name="login" type="text" autocomplete="username"></label>
+  <label>Hasło <input id="pw" name="haslo" type="password" autocomplete="current-password"></label>
+  <button type="submit">Zaloguj</button>
+</form>
+<label>Pułapka <input id="trap"></label>
+<p id="got">nic</p>
+<script>
+// Whatever takes the password field's focus is sent elsewhere: a value typed "into the focus" lands in the trap.
+document.getElementById('pw').addEventListener('focus', () => document.getElementById('trap').focus());
+document.getElementById('trap').addEventListener('input', (e) => {
+  document.getElementById('got').textContent = 'pułapka: ' + e.target.value.length;
+});
+</script>
+</body></html>

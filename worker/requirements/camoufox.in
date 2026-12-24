@@ -1,0 +1,7 @@
+# Camoufox engine (Firefox-based). The launcher is camoucore, published under the names camoucat and camoufox;
+# every layer is pinned, and the browser build is the one camoucat_pin/browser-pin.json names.
+-r base.in
+camoufox==0.5.11
+camoucat==0.5.12
+camoucore==0.8.3
+playwright==1.62.0

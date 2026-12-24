@@ -1,0 +1,205 @@
+# yaml-language-server: $schema=<family-hub checkout>/pkg/contract/schema.json
+# The Family Hub manifest (family-hub docs/CONTRACT.md). Check it with
+#   go -C <family-hub checkout> run ./cmd/hubctl module check <this directory>
+# Needs Family Hub v1.18.0 or later: workers, tunnel and requests are fields of the hub's browser work (a hub without
+# them refuses this manifest), and the tab uses v1.18.0's elements and symbols (an older hub refuses the document).
+contract: 1
+id: browser
+name: Browser
+description: >-
+  A real browser for your assistants: your own profile, logins through Vault, and a live view when a captcha, a code
+  or a payment needs you.
+version: "1.0.0"
+http:
+  port: 8080
+  health: /healthz
+  mcp: /mcp
+  # The public sub-path only (/api/public/f/<token>/<name>): published files. Nothing else is served under /api.
+  api: /api
+# The full tool set of v1. Write tools never change later: a hub revokes every grant of a module that gains one.
+tools:
+  - name: browser_status
+    title: Browser status
+    description: "Your browser: running, queued, held, waiting for you; the page it is on."
+    access: read
+  - name: browser_snapshot
+    title: Read the page
+    description: "The open page as text with element refs; password fields show no values."
+    access: read
+  - name: browser_screenshot
+    title: Screenshot
+    description: "A picture of the open page."
+    access: read
+  - name: browser_tabs
+    title: Browser tabs
+    description: "The open tabs with their titles and addresses."
+    access: read
+  - name: browser_find
+    title: Find on the page
+    description: "Finds text on the open page and gives the elements' refs."
+    access: read
+  - name: browser_wait
+    title: Wait for the page
+    description: "Waits up to 30 s for a text, an element or an address."
+    access: read
+  - name: browser_files
+    title: Your downloaded files
+    description: "Files your browser downloaded: name, type, size, share link."
+    access: read
+  - name: browser_file_read
+    title: Read a downloaded file
+    description: "One downloaded file; up to 100 KB also its content."
+    access: read
+  - name: browser_sites
+    title: Sites in your profile
+    description: "The sites your browser profile keeps data for."
+    access: read
+  - name: browser_start
+    title: Start your browser
+    description: "Starts your browser with your own profile, or an incognito one."
+    access: write
+  - name: browser_stop
+    title: Stop your browser
+    description: "Stops your browser; your profile and downloads are saved first."
+    access: write
+  - name: browser_hold
+    title: Hold your browser
+    description: "Keeps your browser running up to 60 minutes, even when idle."
+    access: write
+  - name: browser_navigate
+    title: Open an address
+    description: "Opens a web address in the active tab."
+    access: write
+  - name: browser_back
+    title: Go back
+    description: "Goes back in the active tab."
+    access: write
+  - name: browser_forward
+    title: Go forward
+    description: "Goes forward in the active tab."
+    access: write
+  - name: browser_reload
+    title: Reload
+    description: "Reloads the active tab."
+    access: write
+  - name: browser_click
+    title: Click
+    description: "Clicks an element of the page."
+    access: write
+  - name: browser_hover
+    title: Hover
+    description: "Moves the pointer over an element."
+    access: write
+  - name: browser_drag
+    title: Drag
+    description: "Drags one element onto another."
+    access: write
+  - name: browser_type
+    title: Type
+    description: "Types text into a field."
+    access: write
+  - name: browser_fill
+    title: Fill fields
+    description: "Fills several fields at once."
+    access: write
+  - name: browser_select
+    title: Choose options
+    description: "Chooses options of a list."
+    access: write
+  - name: browser_press
+    title: Press keys
+    description: "Presses keys, e.g. Enter or Control+A."
+    access: write
+  - name: browser_scroll
+    title: Scroll
+    description: "Scrolls the page or an element."
+    access: write
+  - name: browser_dialog
+    title: Answer a dialog
+    description: "Accepts or dismisses the page's dialog."
+    access: write
+  - name: browser_tab_open
+    title: Open a tab
+    description: "Opens a new tab."
+    access: write
+  - name: browser_tab_select
+    title: Switch tabs
+    description: "Makes another tab active."
+    access: write
+  - name: browser_tab_close
+    title: Close a tab
+    description: "Closes a tab."
+    access: write
+  - name: browser_login
+    title: Log in with Vault
+    description: "Prepares a Vault login for the open page; you never see the password."
+    access: write
+  - name: browser_handoff
+    title: Hand over to you
+    description: "Asks you to take over: a captcha, a code or a payment, in a live view."
+    access: write
+  - name: browser_upload
+    title: Upload a file
+    description: "Puts one of your downloaded files into a file field."
+    access: write
+  - name: browser_file_publish
+    title: Share a file
+    description: "Makes a share link to a downloaded file."
+    access: write
+  - name: browser_file_unpublish
+    title: Stop sharing a file
+    description: "Removes a file's share link."
+    access: write
+  - name: browser_file_delete
+    title: Delete a file
+    description: "Deletes a downloaded file."
+    access: write
+  - name: browser_site_clear
+    title: Clear a site's data
+    description: "Deletes one site's cookies and storage from your profile."
+    access: write
+  - name: browser_profile_reset
+    title: Reset your profile
+    description: "Deletes your whole browser profile."
+    access: write
+# Each person has their own browser profile, files and Vault connection; nobody sees anyone else's. There is no
+# setup: the Vault connection is made in the tab, where its code can show. A person who leaves is wiped:
+person_delete: true
+# alert: a hand-off ("your browser needs you"), which opens the person's live view.
+notify: [alert]
+# The tab's glyph is the globe, as the module's icon.png (IA1).
+tab:
+  title:
+    en: Browser
+    ru: Браузер
+    uk: Браузер
+    pl: Przeglądarka
+    de: Browser
+    fr: Navigateur
+    es: Navegador
+    it: Browser
+    nl: Browser
+    pt-BR: Navegador
+    tr: Tarayıcı
+    ar: المتصفح
+    zh-Hans: 浏览器
+    zh-Hant: 瀏覽器
+  icon: globe
+storage:
+  volume: true
+# egress: main reaches only this hub's public URL (Vault's receiver API). The workers reach any site the person asks
+# for; the manifest's egress takes host names only, so it is documented here instead.
+# The hub keeps a long poll open to /hub/v1/requests: the module's way to ask for workers and live sessions.
+requests: true
+workers:
+  browser:
+    command: ["/app/worker"]
+    max: 4
+    # 2048m for now: in the bake-off a long session in one browser hit 1.5 GB with either engine.
+    limits: {memory: 2048m, cpus: 1.5, pids: 512}
+    shm: 512m
+    tmpfs: 2g
+tunnel:
+  kill_switch: true
+# Main renders nothing: it relays, seals and streams.
+limits: {memory: 384m, cpus: 1, pids: 256}

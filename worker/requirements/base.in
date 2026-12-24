@@ -1,0 +1,6 @@
+# Direct dependencies of the worker itself, shared by both engines.
+websockets==17.4
+pillow==13.0.0
+python-xlib==0.33
+mss==10.2.0
+publicsuffixlist==1.1.2.20261220

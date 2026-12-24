@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live check</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  #pad { position: fixed; left: 0; top: 0; width: 100%; height: 100%; border: 0; background: #dde6f5;
+         font: 40px sans-serif; color: #123; }
+  #note { position: fixed; left: 12px; top: 12px; font: 20px sans-serif; z-index: 1; }
+</style>
+</head>
+<body>
+<input id="note" aria-label="Note" autocomplete="off">
+<button id="pad" type="button">clicks 0 note -</button>
+<script>
+var clicks = 0;
+var pad = document.getElementById("pad");
+var note = document.getElementById("note");
+function show() {
+  var text = "clicks " + clicks + " note " + (note.value || "-");
+  pad.textContent = text;
+  document.title = "Live check: " + text;
+}
+pad.addEventListener("click", function () { clicks++; show(); note.focus(); });
+note.addEventListener("input", show);
+</script>
+</body>
+</html>

