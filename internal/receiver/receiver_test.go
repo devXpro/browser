@@ -43,13 +43,30 @@ type filler struct {
 	inFill  bool
 	checks  []receiver.PrecheckRequest
 	check   receiver.PrecheckResult // the pre-check's answer
+	// checkGate, when set, holds every pre-check until it closes; inCheck counts the pre-checks held.
+	checkGate chan struct{}
+	inCheck   int
 }
 
 func (f *filler) Precheck(_ context.Context, _ store.Person, req receiver.PrecheckRequest) receiver.PrecheckResult {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.checks = append(f.checks, req)
+	gate := f.checkGate
+	f.inCheck++
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inCheck--
 	return f.check
+}
+
+func (f *filler) running() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inCheck
 }
 
 func (f *filler) Fill(_ context.Context, _ store.Person, req receiver.FillRequest) receiver.FillResult {

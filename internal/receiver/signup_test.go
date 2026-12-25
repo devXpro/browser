@@ -189,9 +189,9 @@ func TestSignupEnvelopeMode(t *testing.T) {
 		// The phone's mint mark must agree with the context's mode (SR-A M1): a stored login marked as a sign-up's
 		// context never reaches a sign-up form, nor a mint's values a login.
 		{"a sign-up's context without the mint mark", true, vaulttest.Login{Login: markerLogin, Mode: wire.ModeSignup,
-			Mint: &no}, "envelope_invalid", "context"},
+			Mint: &no}, "envelope_invalid", "mode"},
 		{"a login's context with the mint mark", false, vaulttest.Login{Login: markerLogin, Mint: &yes},
-			"envelope_invalid", "context"},
+			"envelope_invalid", "mode"},
 		{"another target than the key's", true, vaulttest.Login{Login: markerLogin, Mode: wire.ModeSignup,
 			Target: receiver.Target("s-0123456789abcdef", "1766650000000-ffffffffffff")}, "envelope_invalid", "target"},
 		{"a sign-up without a login", true, vaulttest.Login{Mode: wire.ModeSignup}, "envelope_invalid", "values"},
@@ -227,6 +227,32 @@ func TestSignupEnvelopeMode(t *testing.T) {
 				t.Fatal("filled")
 			}
 		})
+	}
+}
+
+// At most two pre-checks run at once (SR-A I5: poll answers are unsigned, a flood of sign-up events must not drive
+// the person's tab); the others wait for vault's next key_needed and run once one ended.
+func TestSignupPrechecksAreCapped(t *testing.T) {
+	e, rcv, target := signupEnv(t)
+	release := make(chan struct{})
+	e.f.mu.Lock()
+	e.f.checkGate = release
+	e.f.mu.Unlock()
+	for i := range 4 {
+		e.v.KeyNeededSignup(rcv, reqID(letter(i)), target, signupSite, signupLogin)
+	}
+	waitFor(t, "two pre-checks", func() bool { return e.f.running() == 2 })
+	time.Sleep(300 * time.Millisecond) // the other two key_needed came again meanwhile
+	if n := e.f.running(); n != 2 {
+		t.Fatalf("%d pre-checks at once", n)
+	}
+	close(release)
+	for range 4 {
+		select {
+		case <-e.v.Keys:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a sign-up never got its key")
+		}
 	}
 }
 

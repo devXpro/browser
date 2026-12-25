@@ -46,11 +46,11 @@ const (
 	ModeSignup = "signup" // a sign-up: the new password goes into the sign-up form of the caller's own tab
 )
 
-// MaxFill is the longest a fill may take (vault waits 60 s for a report after it hands out the envelope).
+// MaxFill is the longest a fill may take (vault waits 75 s for a report after it hands out the envelope).
 const MaxFill = 45 * time.Second
 
-// MaxPrecheck is the longest a sign-up pre-check may take: it runs before the receiver publishes its key, and vault
-// waits 10 s for that key.
+// MaxPrecheck is the longest a sign-up pre-check may take: it runs before the receiver publishes its key; vaultd's
+// daemon gives it 8 s, and vault waits 20 s for the key or the pre-check's report.
 const MaxPrecheck = 5 * time.Second
 
 // Fields are the values of one login. The caller owns them and wipes them after Fill returns.
@@ -109,8 +109,9 @@ type Rules struct {
 	PasswordRules string `json:"password_rules,omitempty"` // the passwordrules attribute (Apple's syntax)
 }
 
-// MaxRuleText is the longest Pattern or PasswordRules a pre-check passes on.
-const MaxRuleText = 256
+// MaxRuleText is the longest Pattern or PasswordRules a pre-check passes on: the receiver API's bound for them (vault
+// refuses a longer one in the key op, PROTOCOL §8.6).
+const MaxRuleText = 512
 
 // PrecheckResult is a pre-check's answer: Outcome "" when the tab may go on to the phone, else the refusal that ends
 // the request (wrong_site, no_signup_form, login_mismatch, target_gone, backend_unavailable, timeout...). Never a

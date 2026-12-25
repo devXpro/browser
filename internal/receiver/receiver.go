@@ -107,6 +107,7 @@ const (
 	pairGrace    = 6 * time.Minute
 	maxFill      = 45 * time.Second
 	precheckFor  = 8 * time.Second // a sign-up's pre-check (vault PROTOCOL §9.4); vault waits 20 s for its key
+	maxPrechecks = 2               // pre-checks at once per person: vault keeps at most two requests open per receiver
 	maxSignupLen = 256             // bytes of a sign-up's login
 	busyWait     = 3 * time.Second
 	minLimited   = 2 * time.Second

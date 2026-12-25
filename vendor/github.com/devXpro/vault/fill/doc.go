@@ -42,6 +42,10 @@
 //     reaching the browser.
 //   - Snapshot shows the elements the engine needs, in Paseo's format (see Snapshot): an element whose box is on the
 //     page, off-screen or not, has a ref, and an input that has an aria-label is named by it.
+//   - Its browser keeps no value the fill submits: no password saving (nor an offer to save), no form history of text
+//     fields, nothing in the profile that outlives the fill (docs/THREATS.md 4.2). Paseo's browser has no password
+//     manager; a Chromium or Firefox (Camoufox) profile must run with both turned off, or it keeps the login, and
+//     may keep the password, in a file the fill never clears.
 //
 // The receiver around the engine keeps the rest: who may fill (the opened envelope, the target binding), when, and
 // the report. A driver adds what its browser needs (vaultd's Paseo driver: Paseo's owner socket, the agent, its

@@ -5,7 +5,8 @@
   // which the field rule below shares with vaultd's login opener (open.js). No login value is in this text: the page
   // reads them from the file vaultd uploads into the drop input, encrypted under k.
   //
-  // It runs in the page's main world, in a tab vaultd opened itself (no agent script ever ran in it). The builtins it
+  // It runs in the page's main world: a login in a tab vaultd opened itself (no agent script ever ran in it), a sign-up
+  // in the agent's own tab (below; docs/THREATS.md 4.20). The builtins it
   // needs are taken here, before the values exist, judged by the toString of a fresh about:blank frame (the pristine
   // realm). Those on the value path are refused when a script of the page replaced them with non-native code; the
   // others are then taken from the pristine realm. A page script that ran first could still hide a replacement from
@@ -271,6 +272,7 @@
     MouseEvent: w.MouseEvent,
     ClipboardEvent: w.ClipboardEvent, // optional: a paste imitation, guarded at use (an old browser lacks it)
     DataTransfer: w.DataTransfer, // optional, as ClipboardEvent
+    setData: w.DataTransfer && w.DataTransfer.prototype.setData, // optional, as ClipboardEvent: it receives a value
     target: desc(w.Event.prototype, 'target').get,
     prevented: desc(w.Event.prototype, 'defaultPrevented').get,
     preventDefault: w.Event.prototype.preventDefault,
@@ -337,7 +339,7 @@
     if ((k === 'requestSubmit' || k === 'submitter') && !B[k]) continue; // older browsers: optional
     // Optional/guarded at use: a missing or non-native one is not "tampered" (the paste event is skipped, or a fixed
     // pause is used), so a value never flows through a replacement of them.
-    if (k === 'ClipboardEvent' || k === 'DataTransfer' || k === 'getRandomValues') continue;
+    if (k === 'ClipboardEvent' || k === 'DataTransfer' || k === 'setData' || k === 'getRandomValues') continue;
     if ((k === 'RegExp' || k === 'exec') && !SIGNUP) continue; // a login never runs a value through them
     if (native(B[k]) && (!P || VALUE[k] === 1 || same(B[k], P[k]))) continue;
     if (P && VALUE[k] !== 1 && native(P[k])) {
@@ -424,8 +426,9 @@
   //   4. no form: within the nearest 5 ancestors, the nearest shown submit control; else the nearest ancestor with
   //      exactly one shown button; adornments never count.
   // In 2 and 4's second search, a button whose own label (text, aria-label) reads as a stop word (sign up, passkey...)
-  // never counts. Sign-up mode: a control whose label (text, aria-label, title, value) reads as a log-in (triggerText)
-  // or as signupStop (social and passkey sign-ups, back, cancel, show...) never counts, in 1 too; sign-up words do.
+  // never counts. Sign-up mode (su, by default the round's mode; the login mode's sign-up check asks for it too): a
+  // control whose label (text, aria-label, title, value) reads as a log-in (triggerText) or as signupStop (social and
+  // passkey sign-ups, back, cancel, show...) never counts, in 1 too; sign-up words do.
   const pick = (list) => list.find((b) => shown(b) && enabled(b)) || list.find(shown) || null;
   const ctlWords = (b) => {
     const out = [words(b.textContent), words(b.getAttribute('aria-label')), words(b.getAttribute('title'))];
@@ -433,13 +436,13 @@
     return out;
   };
   const SUBMITS = 'button[type="submit"], input[type="submit"], input[type="image"], button:not([type])';
-  const submitter = (f, fields) => {
+  const submitter = (f, fields, su = SIGNUP) => {
     const ok = (b) => !adornment(b, fields);
-    const go = SIGNUP ? (b) => ok(b) && !reads(RX.triggerText, ctlWords(b)) && !reads(RX.signupStop, ctlWords(b)) :
+    const go = su ? (b) => ok(b) && !reads(RX.triggerText, ctlWords(b)) && !reads(RX.signupStop, ctlWords(b)) :
       (b) => ok(b) && !reads(RX.stop, [words(b.textContent), words(b.getAttribute('aria-label'))]);
     if (f.form) {
       const all = Array.from(f.form.querySelectorAll(SUBMITS));
-      const subs = SIGNUP ? all.filter(go) : all;
+      const subs = su ? all.filter(go) : all;
       const b = pick(subs.filter(ok)) || pick(subs);
       if (b) return { form: f.form, button: b, kind: 1 };
       const btns = Array.from(f.form.querySelectorAll(
@@ -450,7 +453,7 @@
     let n = f.parentElement;
     for (let i = 0; n && i < 5; i++, n = n.parentElement) {
       const sub = pick(Array.from(n.querySelectorAll('button[type="submit"], input[type="submit"]'))
-        .filter(SIGNUP ? go : ok));
+        .filter(su ? go : ok));
       if (sub) return { form: null, button: sub, kind: 4 };
     }
     n = f.parentElement;
@@ -510,9 +513,9 @@
     await wait(rnd(20, 60));
     fire(f, new B.KeyboardEvent('keydown', { key: 'v', code: 'KeyV', keyCode: 86, metaKey: true, bubbles: true, cancelable: true }));
     setV(f, v);
-    if (native(B.ClipboardEvent) && native(B.DataTransfer)) {
+    if (native(B.ClipboardEvent) && native(B.DataTransfer) && native(B.setData)) {
       const dt = new B.DataTransfer();
-      dt.setData('text/plain', v);
+      A(B.setData, dt, ['text/plain', v]);
       fire(f, new B.ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
     }
     fire(f, new B.InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: v }));
@@ -594,6 +597,23 @@
   };
   const loginLike = (b) => reads(RX.triggerText, ctlWords(b)) && !reads(RX.signup, ctlWords(b)) &&
     !reads(RX.signupStop, ctlWords(b));
+  // What a group's controls, headings and path say: 'login' when every submit control (without one, every control)
+  // reads as a log-in and none as a sign-up; 'signup' when the submit control reads as a sign-up and no control reads
+  // as a log-in, or a password field is "new-password", a heading or the page's path reads as a sign-up; else 'login'
+  // when a control reads as a log-in, '' when nothing does.
+  const evidence = (scope, pws, sub, heads) => {
+    const ctls = qsa(scope, CTLS).filter((b) => shown(b) && !adornment(b, pws));
+    const subs = qsa(scope, SUBMITS).filter((b) => shown(b) && !adornment(b, pws));
+    const sends = subs.length ? subs : ctls;
+    if (sends.length && sends.every((b) => reads(RX.triggerText, ctlWords(b)) && !reads(RX.signup, ctlWords(b)))) {
+      return 'login';
+    }
+    const anyLogin = ctls.some(loginLike);
+    if (sub.button && reads(RX.signup, ctlWords(sub.button)) && !anyLogin) return 'signup';
+    if (pws.some((p) => tokens(p).includes('new-password')) || reads(RX.signup, heads) || signupPath()) return 'signup';
+    return anyLogin ? 'login' : '';
+  };
+  // ev: the group passed on positive evidence, not only as a new/repeat pair (the login mode refuses it, SR-A L6).
   const judge = (scope, pws) => {
     const no = (d) => ({ a: 'no_signup_form', d });
     if (pws.length >= 3) return no('many_passwords');
@@ -601,24 +621,16 @@
       return no('current_password');
     }
     if (pws.some((p) => getV(p) !== '')) return no('password_filled');
-    const sub = submitter(pws[0], pws);
+    const sub = submitter(pws[0], pws, true);
     const heads = headings(scope);
     if (reads(RX.changePassword, heads) || (sub.button && reads(RX.changePassword, ctlWords(sub.button)))) {
       return no('change_password');
     }
     if (sub.form && !destination(sub.form, sub.kind === 1 ? sub.button : null).ok) return no('form_action');
-    const ok = { a: 'ok', d: '', scope, pws };
-    if (pws.length === 2) return ok;
-    const ctls = qsa(scope, CTLS).filter((b) => shown(b) && !adornment(b, pws));
-    const subs = qsa(scope, SUBMITS).filter((b) => shown(b) && !adornment(b, pws));
-    const sends = subs.length ? subs : ctls;
-    if (sends.length && sends.every((b) => reads(RX.triggerText, ctlWords(b)) && !reads(RX.signup, ctlWords(b)))) {
-      return no('login_form');
-    }
-    const anyLogin = ctls.some(loginLike);
-    if (sub.button && reads(RX.signup, ctlWords(sub.button)) && !anyLogin) return ok;
-    if (pws.some((p) => tokens(p).includes('new-password')) || reads(RX.signup, heads) || signupPath()) return ok;
-    return no(anyLogin ? 'login_form' : 'no_evidence');
+    const e = evidence(scope, pws, sub, heads);
+    const ok = { a: 'ok', d: '', scope, pws, ev: e === 'signup' };
+    if (pws.length === 2 || e === 'signup') return ok;
+    return no(e === 'login' ? 'login_form' : 'no_evidence');
   };
   const signupForm = () => {
     const groups = new Map();
@@ -749,12 +761,24 @@
   // (autocomplete "new-password") whose form (without one, the document) also shows a name field (autocomplete
   // given-name, family-name, name) or another password field. "new-password" alone does not count: some login forms
   // carry it to keep the browser's autofill away. An unknown login sent in round 1 can bring such a form up.
-  const signup = () => Array.from(doc.querySelectorAll('input[type="password"]')).filter(visible).some((p) => {
-    if (!tokens(p).includes('new-password')) return false;
-    const near = (p.form ? qsa(p.form, 'input') : Array.from(doc.querySelectorAll('input'))).filter((f) => f !== p && visible(f));
-    return near.some((f) => (getA(f, 'type') || '').toLowerCase() === 'password' ||
-      tokens(f).some((t) => t === 'given-name' || t === 'family-name' || t === 'name'));
-  });
+  // v1.4 (SR-A L6): nor the group of the password field the login would fill when the sign-up rule takes it on
+  // positive evidence (a sign-up submit control and no log-in control, or, unless every submit control reads as a
+  // log-in, "new-password", a sign-up heading or path): a one-field registration form. A login form that carries
+  // "new-password" and a log-in button still fills.
+  const signup = () => {
+    const pwsShown = Array.from(doc.querySelectorAll('input[type="password"]')).filter(visible);
+    if (pwsShown.some((p) => {
+      if (!tokens(p).includes('new-password')) return false;
+      const near = (p.form ? qsa(p.form, 'input') : Array.from(doc.querySelectorAll('input'))).filter((f) => f !== p && visible(f));
+      return near.some((f) => (getA(f, 'type') || '').toLowerCase() === 'password' ||
+        tokens(f).some((t) => t === 'given-name' || t === 'family-name' || t === 'name'));
+    })) return true;
+    const p = findPassword();
+    if (!p) return false;
+    const scope = p.form || container(p);
+    const j = judge(scope, shownPasswords().filter((f) => (f.form || container(f)) === scope));
+    return j.a === 'ok' && j.ev;
+  };
   if (!SIGNUP) {
     if (signup()) { dropRealm(); return 'signup'; }
     const pw0 = findPassword();

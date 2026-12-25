@@ -230,6 +230,13 @@ func (m *Manager) keyNeeded(r *person, pr *Pairing, ev wire.Event) {
 	}
 	k := rounds[ev.Round]
 	if k == nil && ev.Mode == wire.ModeSignup {
+		if len(r.checks) >= maxPrechecks {
+			// Poll answers are not signed: a flood of sign-up events must not drive the person's tab (SR-A I5). Vault
+			// repeats key_needed with the next poll.
+			m.mu.Unlock()
+			m.log.Debug("key_needed deferred: pre-checks are running", "req", ev.Req)
+			return
+		}
 		// A sign-up's tab is looked at before any key exists for it (vault PROTOCOL §9.4): its key carries the form's
 		// rules, and a refusal ends the request before the phone rings. The pre-check keeps the lease, as a fill does.
 		r.checks[ev.Req] = true
@@ -570,7 +577,7 @@ func (m *Manager) openAndFill(r *person, pr *Pairing, req, value string, rounds 
 	if (c.Mode == wire.ModeSignup) != env.Mint {
 		// The phone marks a mint's envelope under its signature (SR-A M1): a sign-up's values are only ones it just
 		// made, and a stored login's never go into a sign-up form, whatever the module's context says.
-		return wire.OutcomeEnvelopeInvalid, "context"
+		return wire.OutcomeEnvelopeInvalid, "mode"
 	}
 	if c.Mode != mode {
 		// A sign-up's envelope only for a key published after its tab passed the pre-check, a login's only for a
