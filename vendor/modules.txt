@@ -5,11 +5,11 @@ github.com/coder/websocket/internal/bpool
 github.com/coder/websocket/internal/errd
 github.com/coder/websocket/internal/util
 github.com/coder/websocket/internal/wsjs
-# github.com/devXpro/family-hub v1.19.1-0.20261225065138-128b00fa2e90
+# github.com/devXpro/family-hub v1.19.1-0.20261225085719-0b57040358fc
 ## explicit; go 1.26.0
 github.com/devXpro/family-hub/pkg/contract
 github.com/devXpro/family-hub/pkg/contract/confirm
-# github.com/devXpro/vault v1.3.2-0.20261225084037-e181acded8de
+# github.com/devXpro/vault v1.3.2-0.20261225091340-8ffea6164acc
 ## explicit; go 1.26.0
 github.com/devXpro/vault/fill
 github.com/devXpro/vault/internal/origin

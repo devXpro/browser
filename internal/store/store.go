@@ -1216,6 +1216,22 @@ func (s *Store) fitsFile(p Person) bool {
 	return s.used() <= s.cfg.DiskBudget-s.cfg.ProfileReserve && s.familyUsed(p.Acc, p) <= share-share/4
 }
 
+// Usage is what the module keeps on /data per account: the profiles, files and state of the account's people in the
+// registry, by account id, and shared, everything else (the registry, temporary files, the data of people the
+// registry does not name). Sizes of the files on disk, sealed as they are.
+func (s *Store) Usage() (accounts map[string]int64, shared int64) {
+	accounts = map[string]int64{}
+	var people int64
+	if r, err := s.readRegistry(); err == nil {
+		for _, p := range r.People {
+			n := dirSize(s.profileDir(p)) + dirSize(s.filesDir(p)) + dirSize(s.peopleDir(p))
+			accounts[p.Acc] += n
+			people += n
+		}
+	}
+	return accounts, max(dirSize(s.cfg.Dir)-people, 0)
+}
+
 func dirSize(dir string) int64 {
 	var n int64
 	_ = filepath.WalkDir(dir, func(_ string, e fs.DirEntry, err error) error {

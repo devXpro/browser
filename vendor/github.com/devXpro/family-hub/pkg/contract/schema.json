@@ -147,6 +147,10 @@
       "type": "boolean",
       "description": "Ask the hub for operations (live sessions) over the request channel: serve GET /hub/v1/requests, which the hub keeps a long poll open to, and POST /hub/v1/requests/{id}/result."
     },
+    "usage": {
+      "type": "boolean",
+      "description": "Report the bytes the module keeps for each account and the bytes that belong to no one: serve GET /hub/v1/usage (scope usage), which the hub asks at most every 10 minutes for the superadmin's resources page. Sizes only, never content."
+    },
     "tab": {
       "type": "object",
       "additionalProperties": false,

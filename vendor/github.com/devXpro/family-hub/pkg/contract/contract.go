@@ -25,6 +25,9 @@ const (
 	ScopeDelete = "delete" // DELETE /hub/v1/account and DELETE /hub/v1/person/{person}
 	ScopeApp    = "app"    // <http.api>/...: a native app with an OAuth token of the person
 	ScopePublic = "public" // <http.api>/public/...: X-Hub-Public only, never in X-Hub-Identity
+	// ScopeUsage is GET /hub/v1/usage of a module with Manifest.Usage (usage.go). Like ScopeOutbox it is about the
+	// module as a whole: its identity has clt hub and no acc, sub, name, role or app.
+	ScopeUsage = "usage"
 )
 
 // Clients a hub-signed request can come from (claim "clt").
@@ -52,6 +55,7 @@ const (
 	PathStatus  = "/hub/v1/status"
 	PathSetup   = "/hub/v1/setup"
 	PathAccount = "/hub/v1/account"
+	PathUsage   = "/hub/v1/usage" // a module with Manifest.Usage: contract.Usage
 )
 
 // PathPerson is DELETE /hub/v1/person/{person}, which a module with person_delete serves: the hub erases one person
@@ -163,6 +167,10 @@ type Manifest struct {
 	// (requests.go): the hub keeps a long poll open to GET /hub/v1/requests and posts each result back. Without it the
 	// hub never polls the module.
 	Requests bool `yaml:"requests,omitempty" json:"requests,omitempty"`
+	// Usage declares GET /hub/v1/usage (PathUsage, scope ScopeUsage): the bytes the module keeps for each account and
+	// the bytes that belong to no one (usage.go), for the superadmin's «Ресурсы» page. The hub asks at most every 10
+	// minutes; without it the hub never asks, and the module is "not reporting" there. Needs storage.
+	Usage bool `yaml:"usage,omitempty" json:"usage,omitempty"`
 	// Tab gives the module a tab of its own in the hub's apps (tab.go): the module serves GET /hub/v1/tab.
 	Tab *Tab `yaml:"tab,omitempty" json:"tab,omitempty"`
 	// Forms are the module's own forms (form.go), form id -> form: an action of its tab names one (TabAction.Form) and

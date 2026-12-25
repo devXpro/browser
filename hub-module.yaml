@@ -1,15 +1,16 @@
 # yaml-language-server: $schema=<family-hub checkout>/pkg/contract/schema.json
 # The Family Hub manifest (family-hub docs/CONTRACT.md). Check it with
 #   go -C <family-hub checkout> run ./cmd/hubctl module check <this directory>
-# Needs Family Hub v1.18.0 or later: workers, tunnel and requests are fields of the hub's browser work (a hub without
-# them refuses this manifest), and the tab uses v1.18.0's elements and symbols (an older hub refuses the document).
+# Needs Family Hub v1.20.0 or later: workers, tunnel and requests are fields of the hub's browser work (v1.18.0) and
+# usage is v1.20.0's (a hub without them refuses this manifest), and the tab uses v1.18.0's elements and symbols (an
+# older hub refuses the document).
 contract: 1
 id: browser
 name: Browser
 description: >-
   A real browser for your assistants: your own profile, logins through Vault, and a live view when a captcha, a code
   or a payment needs you.
-version: "1.1.0"
+version: "1.3.0"
 http:
   port: 8080
   health: /healthz
@@ -191,6 +192,8 @@ storage:
 # for; the manifest's egress takes host names only, so it is documented here instead.
 # The hub keeps a long poll open to /hub/v1/requests: the module's way to ask for workers and live sessions.
 requests: true
+# The hub asks GET /hub/v1/usage for the bytes each family keeps here (its people's profiles, files and state).
+usage: true
 workers:
   browser:
     command: ["/app/worker"]
