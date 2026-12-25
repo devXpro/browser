@@ -278,6 +278,12 @@ func (s *site) handler() http.Handler {
 		s.record(r)
 		html(w, page("Saved", `<p>Saved.</p>`))
 	})
+	// A login form whose own script sends the values in a URL instead of posting them.
+	mux.HandleFunc("GET /login-get", func(w http.ResponseWriter, _ *http.Request) {
+		html(w, page("Example login", `<form action="/login" method="post">`+loginForm+`</form><script>
+		  document.forms[0].addEventListener('submit', (e) => { e.preventDefault();
+		    location.href = '/echo?v=' + encodeURIComponent(e.target.p.value); });</script>`))
+	})
 	// A page that shows its query: what a site echoing a value would show.
 	mux.HandleFunc("GET /echo", func(w http.ResponseWriter, _ *http.Request) {
 		html(w, page("Echo", `<p id="echo"></p><script>document.getElementById('echo').textContent =
