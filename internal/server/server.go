@@ -1,6 +1,6 @@
 // Package server is the module over HTTP (family-hub docs/CONTRACT.md): health, the MCP door, the hub's /hub/v1
-// endpoints (status, setup, delete, person delete, outbox, notify results, tab), the hub-opened requests channel
-// (amendment 1), the worker's release and the live view's WebSocket, the workers' own door, and the public sub-path
+// endpoints (status, setup, delete, person delete, outbox, notify results, tab, usage), the hub-opened requests
+// channel (amendment 1), the worker's release and the live view's WebSocket, the workers' own door, and the public sub-path
 // that serves published files. Every door but health, the workers' and the public files checks the hub's signed
 // identity first; the public sub-path checks X-Hub-Public.
 package server
@@ -12,10 +12,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devXpro/family-hub/pkg/contract"
@@ -31,6 +34,12 @@ import (
 
 // PathRelease is the hub's release of a worker (P2).
 const PathRelease = "/hub/v1/workers/{id}/release"
+
+// PathUsage is the hub's GET of the module's bytes per account (manifest usage: true).
+const PathUsage = "/hub/v1/usage"
+
+// usageTTL is how long a usage answer is served from memory: a walk of /data at most this often.
+const usageTTL = 5 * time.Minute
 
 // Config is what the handler needs.
 type Config struct {
@@ -49,6 +58,22 @@ type Config struct {
 type server struct {
 	cfg Config
 	log *slog.Logger
+
+	usageMu sync.Mutex
+	usageAt time.Time
+	usage   usageReport
+}
+
+// usageReport is the hub's contract.Usage (family-hub pkg/contract/usage.go), which the vendored pkg/contract does
+// not have yet.
+type usageReport struct {
+	Accounts []accountUsage `json:"accounts"`
+	Shared   int64          `json:"shared"`
+}
+
+type accountUsage struct {
+	Account string `json:"account"`
+	Bytes   int64  `json:"bytes"`
 }
 
 // New is the module's HTTP handler.
@@ -82,6 +107,7 @@ func New(cfg Config) http.Handler {
 	mux.Handle("GET "+hubreq.PathRequests, req(http.HandlerFunc(cfg.Requests.ServePoll)))
 	mux.Handle("POST "+hubreq.PathResult, req(http.HandlerFunc(cfg.Requests.ServeResult)))
 	mux.Handle("POST "+PathRelease, cfg.HubAuth.Middleware(hubauth.ScopeWorkers)(http.HandlerFunc(s.release)))
+	mux.Handle("GET "+PathUsage, cfg.HubAuth.Middleware(hubauth.ScopeUsage)(http.HandlerFunc(s.serveUsage)))
 	mux.Handle("GET "+session.PathLive, v.Middleware(session.ScopeLive)(http.HandlerFunc(cfg.Sessions.ServeLive)))
 	mux.HandleFunc("GET "+session.PathWorkerConnect, cfg.Sessions.ServeWorker)
 	// http.api is /api for the public sub-path only: everything else under it is verified, then 404.
@@ -120,6 +146,23 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 		detail = "the hub does not run browsers for this module yet"
 	}
 	writeJSON(w, http.StatusOK, contract.Status{Configured: true, Healthy: healthy, Detail: detail})
+}
+
+// serveUsage is GET /hub/v1/usage: the bytes each account keeps here and the shared rest, sizes only, from memory
+// for usageTTL after a walk of /data.
+func (s *server) serveUsage(w http.ResponseWriter, _ *http.Request) {
+	s.usageMu.Lock()
+	if now := s.cfg.Now(); s.usageAt.IsZero() || now.Sub(s.usageAt) >= usageTTL {
+		accounts, shared := s.cfg.Store.Usage()
+		report := usageReport{Accounts: []accountUsage{}, Shared: shared}
+		for _, acc := range slices.Sorted(maps.Keys(accounts)) {
+			report.Accounts = append(report.Accounts, accountUsage{Account: acc, Bytes: accounts[acc]})
+		}
+		s.usage, s.usageAt = report, now
+	}
+	report := s.usage
+	s.usageMu.Unlock()
+	writeJSON(w, http.StatusOK, report)
 }
 
 // setup: the module has no setup fields (the Vault connection is made in the tab, where its code can show).

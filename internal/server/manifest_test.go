@@ -35,6 +35,7 @@ func manifestTools(t *testing.T) []manifestTool {
 		Tab         map[string]any `yaml:"tab"`
 		Storage     map[string]any `yaml:"storage"`
 		Requests    bool           `yaml:"requests"`
+		Usage       bool           `yaml:"usage"`
 		Workers     map[string]struct {
 			Command []string       `yaml:"command"`
 			Max     int            `yaml:"max"`
@@ -52,7 +53,7 @@ func manifestTools(t *testing.T) []manifestTool {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("hub-module.yaml: %v", err)
 	}
-	if m.ID != "browser" || !m.PersonDel || !m.Requests || !m.Tunnel.KillSwitch ||
+	if m.ID != "browser" || !m.PersonDel || !m.Requests || !m.Usage || !m.Tunnel.KillSwitch ||
 		len(m.Notify) != 1 || m.Notify[0] != "alert" || m.Storage["volume"] != true {
 		t.Fatalf("manifest: %+v", m)
 	}
