@@ -9,10 +9,11 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any
 
 from . import profiles
+from .engine_ops import EngineError, EngineOps, decode_files
 from .protocol import KIND_FILE_CHUNK, KIND_PROFILE_CHUNK, KIND_SCREENSHOT, ErrorCode, OpError, Request
 from .sites import site_of
 from .streams import send_bytes, send_file
@@ -44,6 +45,15 @@ OP_TIMEOUTS: dict[str, float] = {
     "upload": STREAM_TIMEOUT_S,
     "vault.fill": 60.0,
     "input.text": 60.0,
+    # The fill engine's operations answer browser_timeout themselves after 15 s, as Paseo does.
+    "engine.tabs": 20.0,
+    "engine.new_tab": 20.0,
+    "engine.close_tab": 20.0,
+    "engine.evaluate": 20.0,
+    "engine.reload": 20.0,
+    "engine.snapshot": 20.0,
+    "engine.upload": 20.0,
+    "engine.protect": 20.0,
 }
 STREAM_OPS = frozenset({"profile.put", "upload"})
 MAX_DOWNLOAD_WAIT_S = 30.0
@@ -147,6 +157,8 @@ class Ops:
         # The page ops running now, and those live.start stopped (SR3 L3).
         self._page_ops: set[asyncio.Task[Any]] = set()
         self._screen_stopped: set[asyncio.Task[Any]] = set()
+        # The fill engine's browser operations (engine_ops.py), for main's own fill engine only.
+        self.engine = EngineOps(session)
         self._table: dict[str, Callable[[Request], Awaitable[dict[str, Any]]]] = {
             "profile.put": self.profile_put,
             "profile.get": self.profile_get,
@@ -175,6 +187,18 @@ class Ops:
             "tabs.select": lambda r: self._b.tab_select(r.args.get("index")),
             "tabs.close": lambda r: self._b.tab_close(r.args.get("index")),
             "vault.fill": self.vault_fill,
+            "engine.tabs": lambda r: self._engine(self.engine.list_tabs()),
+            "engine.new_tab": lambda r: self._engine(self.engine.new_tab(r.args.get("url"))),
+            "engine.close_tab": lambda r: self._engine(self.engine.close_tab(r.args.get("browserId"))),
+            "engine.evaluate": lambda r: self._engine(
+                self.engine.evaluate(r.args.get("browserId"), r.args.get("function"), r.args.get("ref"))
+            ),
+            "engine.reload": lambda r: self._engine(self.engine.reload(r.args.get("browserId"))),
+            "engine.snapshot": self.engine_snapshot,
+            "engine.upload": self.engine_upload,
+            "engine.protect": lambda r: self._engine(
+                self.engine.protect(r.args.get("browserId"), r.args.get("origin"), r.args.get("values"))
+            ),
             "downloads.list": self.downloads_list,
             "downloads.get": self.downloads_get,
             "upload": self.upload,
@@ -429,6 +453,25 @@ class Ops:
             return await self._b.vault_fill(args)
         finally:
             args.clear()
+
+    async def _engine(self, call: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
+        """An engine operation: its errors answer with Paseo's codes (browser_tab_not_found, browser_stale_ref,
+        browser_timeout...), which main's engine maps as it maps Paseo's. No browser: no_browser (or crashed)."""
+        if self._b.ctx is None:
+            call.close()
+            self._b.page()
+        try:
+            return await call
+        except EngineError as exc:
+            raise exc.op_error() from None
+
+    async def engine_snapshot(self, req: Request) -> dict[str, Any]:
+        quirks = _get(req.args, "quirks", bool, None)
+        return await self._engine(self.engine.snapshot(req.args.get("browserId"), quirks))
+
+    async def engine_upload(self, req: Request) -> dict[str, Any]:
+        files = decode_files(req.args.get("files"))
+        return await self._engine(self.engine.upload(req.args.get("browserId"), req.args.get("ref"), files))
 
     async def downloads_list(self, req: Request) -> dict[str, Any]:
         return self._b.downloads()

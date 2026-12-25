@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 PAGES = Path(__file__).parent / "pages"
 DOWNLOAD_BODY = ("Raport miesięczny\n" + "wiersz danych 0123456789\n" * 4000).encode()
 SMALL_BODY = b"maly plik\n" * 100
+CHECK_PASSWORD = "Bella-test-pass-0451"  # the right password of POST /check (a made-up test value)
 
 STORE_PAGE = """<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>storing</title></head><body>
 <p id="out">storing</p>
@@ -153,6 +154,10 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode()
         fields = {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
         self.server.posts.append((self.headers.get("Host", ""), url.path, fields))
+        if url.path == "/check" and fields.get("password") != CHECK_PASSWORD:
+            # A wrong password: the login form again, as a classic site answers.
+            self._send(200, (PAGES / "engine-login.html").read_bytes(), "text/html; charset=utf-8")
+            return
         page = "<!doctype html><html lang='pl'><head><meta charset='utf-8'><title>Zalogowano</title></head>"
         page += "<body><h1>Zalogowano</h1><p>Witaj na koncie.</p></body></html>"
         self._send(200, page.encode(), "text/html; charset=utf-8")

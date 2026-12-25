@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Engine quirks</title></head><body>
+<form><input name="ghost" placeholder="Invisible field" style="opacity:0"><button type="button">Go</button></form>
+<input id="drop" type="file" aria-label="drop-off-screen" style="position:fixed;left:-10000px;top:0;width:2px;height:2px">
+<div id="list"></div>
+<input name="last" placeholder="Last field">
+<script>
+const list = document.getElementById('list');
+for (let i = 0; i < 1600; i++) {
+  const d = document.createElement('div');
+  d.textContent = 'Row ' + i;
+  list.appendChild(d);
+}
+</script>
+</body></html>

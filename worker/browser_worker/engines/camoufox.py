@@ -210,13 +210,16 @@ class CamoufoxEngine:
             "i_know_what_im_doing": True,
             "locale": list(LOCALES),
             "config": {"timezone": TIMEZONE},
-            "firefox_user_prefs": dict(PREFS),
+            "firefox_user_prefs": {**PREFS, **(spec.prefs or {})},
             "env": browser_env(spec, dict(os.environ)),
             "geoip": bool(self._s.geoip),
             "accept_downloads": True,
             "downloads_path": str(spec.downloads_dir),
             # "localhost" in the name: the launcher's own warning about a remote proxy without geoip does not apply.
             "proxy": {"server": f"socks5://localhost:{spec.proxy_port}"},
+            # page.evaluate("mw:...") runs in the page's own world: the fill engine's page functions run there, as in
+            # Paseo (engine_ops.py). Every other evaluation stays in the isolated world.
+            "main_world_eval": True,
         }
         if not self._s.ublock:
             # The bundled uBlock Origin pushed the browser past 1.5 GB on ordinary pages (bake-off notes).
@@ -225,6 +228,8 @@ class CamoufoxEngine:
             options["exclude_addons"] = [DefaultAddons.UBO]
         if spec.pacing:
             options["humanize"] = True
+        if spec.har_path is not None:
+            options["record_har_path"] = str(spec.har_path)
         context: BrowserContext = await AsyncNewBrowser(self._pw, **options)
         return context
 

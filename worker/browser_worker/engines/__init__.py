@@ -36,6 +36,9 @@ class LaunchSpec:
     screen: tuple[int, int]
     pacing: bool
     keep_identity: bool = False  # a restart: an incognito browser keeps the identity it had (in memory)
+    # The Paseo stand-in's bench only, never the worker: record the session's traffic there, and extra Firefox prefs.
+    har_path: Path | None = None
+    prefs: dict[str, Any] | None = None
 
 
 class Engine(Protocol):

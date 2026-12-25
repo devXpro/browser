@@ -185,6 +185,7 @@ REOPEN_MAX = 5  # tabs a restart reopens, at most
 REOPEN_TIMEOUT_S = 5
 MAX_NOT_REOPENED = 20
 SNAPSHOT_MAX_BYTES = 900 * 1024
+NAV_TIMEOUT_MS = 45000  # a navigation open_page starts and does not await
 
 
 def safe_name(name: str) -> str:
@@ -340,6 +341,12 @@ class BrowserSession:
         self.redactor = Redactor()
         self.navguard = NavGuard(settings.module_url)
         self.proxy = GuardProxy(self.navguard)
+        # Dialog type -> accept: dialogs answered as they open instead of held for page.dialog (the Paseo stand-in
+        # answers them as Paseo does). None in the worker.
+        self.auto_dialogs: dict[str, bool] | None = None
+        # The Paseo stand-in's own launch options (a HAR recording, extra prefs); never set in the worker.
+        self.har_path: Path | None = None
+        self.extra_prefs: dict[str, Any] | None = None
 
     # ------------------------------------------------------------ lifecycle
 
@@ -388,6 +395,8 @@ class BrowserSession:
             screen=(self._s.screen_w, self._s.screen_h),
             pacing=self._s.pacing,
             keep_identity=not fresh,
+            har_path=self.har_path,
+            prefs=self.extra_prefs,
         )
         spec.downloads_dir.mkdir(parents=True, exist_ok=True)
         ctx = await self.engine.launch(spec)
@@ -745,6 +754,9 @@ class BrowserSession:
     def _on_dialog(self, page: Page, dialog: Dialog) -> None:
         if dialog.type == "beforeunload":
             self._spawn(dialog.accept())
+            return
+        if self.auto_dialogs is not None:
+            self._spawn(dialog.accept() if self.auto_dialogs.get(dialog.type, False) else dialog.dismiss())
             return
         pending = PendingDialog(
             dialog=dialog,
@@ -1412,8 +1424,43 @@ class BrowserSession:
 
     async def tab_close(self, index: Any) -> dict[str, Any]:
         self.page()
-        page = self._tab(index)
-        if len(self._pages) == 1:
+        await self.close_page(self._tab(index))
+        return await self.tabs()
+
+    @property
+    def pages(self) -> list[Page]:
+        """The open tabs, in order."""
+        return [p for p in self._pages if not p.is_closed()]
+
+    @property
+    def active(self) -> Page | None:
+        return self._active
+
+    async def open_page(self, url: str | None) -> Page:
+        """A new tab, active, its navigation to url (checked) started and not awaited: for the fill engine, which
+        watches the page itself (engine_ops)."""
+        if self.ctx is None:
+            self.page()
+        target = check_url(url) if url else None
+        assert self.ctx is not None
+        if len(self._pages) >= MAX_TABS:
+            raise OpError(ErrorCode.TOO_LARGE, f"at most {MAX_TABS} tabs are open at once; close one first")
+        page = await self.ctx.new_page()
+        self._on_page(page, emit=False)
+        self._active = page
+        with contextlib.suppress(Exception):
+            await page.bring_to_front()
+        if target and target != "about:blank":
+            nav = asyncio.ensure_future(page.goto(target, wait_until="commit", timeout=NAV_TIMEOUT_MS))
+            self._background.add(nav)
+            nav.add_done_callback(self._background.discard)
+            nav.add_done_callback(lambda t: t.cancelled() or t.exception())  # the engine finds out from the page
+        self._changed_soon(page)
+        return page
+
+    async def close_page(self, page: Page) -> None:
+        """Closes a tab; the last one is replaced by a blank tab first (the window's)."""
+        if len(self._pages) == 1 and page in self._pages:
             assert self.ctx is not None
             blank = await self.ctx.new_page()
             self._on_page(blank, emit=False)
@@ -1423,7 +1470,6 @@ class BrowserSession:
         if self._active is not None:
             with contextlib.suppress(Exception):
                 await self._active.bring_to_front()
-        return await self.tabs()
 
     # ------------------------------------------------------------ files
 

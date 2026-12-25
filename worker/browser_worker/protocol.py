@@ -37,7 +37,8 @@ PROTOCOL_VERSION: Final = 1
 
 
 class ErrorCode:
-    """Error codes the worker answers with. Main maps them to tool errors."""
+    """Error codes the worker answers with. Main maps them to tool errors. The fill engine's ops (engine.*) answer
+    Paseo's browser_* codes instead (engine_ops.py), besides bad_request, no_browser, crashed and timeout."""
 
     BAD_REQUEST: Final = "bad_request"
     UNKNOWN_OP: Final = "unknown_op"
