@@ -1,14 +1,13 @@
 // Package hubauth verifies the hub's signed identity on the module's doors that only the hub itself calls and that
 // the vendored pkg/contract does not know yet: the requests channel (scope "requests", amendment 1 of the browser
-// work), the release of a worker (scope "workers", P2) and the usage report (scope "usage"). A requests or usage call
-// names no account or person (like the outbox), so contract.Verifier, which takes that only for scope "outbox",
-// cannot check it.
+// work) and the release of a worker (scope "workers", P2). A requests call names no account or person (like the
+// outbox), so contract.Verifier, which takes that only for scope "outbox", cannot check it.
 //
 // The checks are contract.Verifier's, rule for rule (family-hub docs/CONTRACT.md, "Identity"): EdDSA with a kid of
 // the JWKS, iss, aud, the 60 s lifetime with 5 s of skew, a jti seen once in 120 s, htm, htu and bh; then the
-// scope is one the door names, clt is hub, no app is named, an identity of scope requests or usage names nobody (no
-// acc, sub, name or role) and one of scope workers names an account and a person (acc and sub), as the hub's own
-// verifier has it. Switch to the pkg/contract helper once it exists.
+// scope is one the door names, clt is hub, no app is named, an identity of scope requests names nobody (no acc, sub,
+// name or role) and one of scope workers names an account and a person (acc and sub), as the hub's own verifier has
+// it. Switch to the pkg/contract helper once it exists.
 package hubauth
 
 import (
@@ -36,9 +35,6 @@ const (
 	// ScopeWorkers is POST /hub/v1/workers/{id}/release (P2): clt hub, acc and sub the worker's account and person
 	// (contract.ScopeWorkers on the hub's browser work).
 	ScopeWorkers = "workers"
-	// ScopeUsage is GET /hub/v1/usage (manifest usage: true): the module's bytes per account, about the module as a
-	// whole, so the hub's token names nobody (like the outbox and the requests channel).
-	ScopeUsage = "usage"
 )
 
 // ErrUnauthorized wraps every refusal. A door answers it with an empty 401.
@@ -163,11 +159,10 @@ func (v *Verifier) verify(r *http.Request, body []byte, scopes []string) (contra
 		return c, errors.New("clt is not hub")
 	case c.App != "":
 		return c, errors.New("an app is named")
-	case (c.Scope == ScopeRequests || c.Scope == ScopeUsage) &&
-		(c.Account != "" || c.Subject != "" || c.Name != "" || c.Role != ""):
-		// The requests channel and the usage report are about the module as a whole: the hub's token names nobody
-		// (pkg/contract's rule for these scopes, checked by its conformance suite).
-		return c, errors.New("a requests or usage identity names an account or a person")
+	case c.Scope == ScopeRequests && (c.Account != "" || c.Subject != "" || c.Name != "" || c.Role != ""):
+		// The requests channel is about the module as a whole: the hub's token names nobody (pkg/contract's rule
+		// for scope requests on the hub's browser work, checked by its conformance suite).
+		return c, errors.New("a requests identity names an account or a person")
 	case c.Scope == ScopeWorkers && (c.Account == "" || c.Subject == ""):
 		// A release names the worker's account and person (contract.ScopeWorkers on the hub's browser work); the
 		// door checks they are the worker's.

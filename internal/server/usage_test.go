@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devXpro/family-hub/pkg/contract"
+
 	"github.com/devXpro/browser/internal/hubauth"
 	"github.com/devXpro/browser/internal/hubtest"
 	"github.com/devXpro/browser/internal/store"
@@ -55,7 +57,7 @@ func TestUsagePerFamily(t *testing.T) {
 	}
 	get := func(who hubtest.Who) (int, usageAnswer) {
 		t.Helper()
-		status, body, err := hubtest.Do(nil, w.hub.Request(http.MethodGet, w.srv.URL, "/hub/v1/usage", nil, who))
+		status, body, err := hubtest.Do(nil, w.hub.Request(http.MethodGet, w.srv.URL, contract.PathUsage, nil, who))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,13 +70,13 @@ func TestUsagePerFamily(t *testing.T) {
 		return status, u
 	}
 
-	if status, _ := get(hubtest.Who{Scope: hubauth.ScopeUsage, Account: alice.Acc, Person: alice.ID}); status != http.StatusUnauthorized {
+	if status, _ := get(hubtest.Who{Scope: contract.ScopeUsage, Account: alice.Acc, Person: alice.ID}); status != http.StatusUnauthorized {
 		t.Fatalf("a usage identity that names a person: %d", status)
 	}
 	if status, _ := get(hubtest.Who{Scope: hubauth.ScopeRequests}); status != http.StatusUnauthorized {
 		t.Fatalf("another scope: %d", status)
 	}
-	status, u := get(hubtest.Who{Scope: hubauth.ScopeUsage})
+	status, u := get(hubtest.Who{Scope: contract.ScopeUsage})
 	if status != http.StatusOK {
 		t.Fatalf("usage: %d", status)
 	}
@@ -95,7 +97,7 @@ func TestUsagePerFamily(t *testing.T) {
 	if _, err := w.st.PutFile(carol, "more.pdf", "application/pdf", strings.NewReader(strings.Repeat("d", 3000))); err != nil {
 		t.Fatal(err)
 	}
-	if _, again := get(hubtest.Who{Scope: hubauth.ScopeUsage}); len(again.Accounts) != 2 ||
+	if _, again := get(hubtest.Who{Scope: contract.ScopeUsage}); len(again.Accounts) != 2 ||
 		again.Accounts[0] != u.Accounts[0] || again.Accounts[1] != u.Accounts[1] || again.Shared != u.Shared {
 		t.Fatalf("not the cached answer: %+v, first %+v", again, u)
 	}

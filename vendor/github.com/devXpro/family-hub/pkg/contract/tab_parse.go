@@ -33,6 +33,9 @@ const (
 	TabRuleLead         = "lead"          // a lead has neither or both of symbol and monogram, or a bad monogram
 	TabRuleTap          = "tap"           // a row's tap names none of its actions, or comes with page or url
 	TabRulePreview      = "preview"       // a section's preview is outside 0..TabMaxRows
+	// TabRuleKind: an action has more than one of form, copy, url and live, or a confirm with copy, url or live; or a
+	// live session id (of an action or of an action's answer) breaks LiveSessionPattern.
+	TabRuleKind = "kind"
 )
 
 // TabError is the first rule a module's tab answer breaks. It names the rule and where, and never repeats the content:
@@ -83,6 +86,9 @@ func ParseTabActionResult(raw []byte) (TabActionResult, error) {
 	}
 	if res.Confirm != "" && !ValidTabID(res.Confirm) {
 		return TabActionResult{}, &TabError{Rule: TabRuleID, Path: "confirm", Msg: "must match " + reTabID.String()}
+	}
+	if res.Live != "" && !LiveSessionPattern.MatchString(res.Live) {
+		return TabActionResult{}, &TabError{Rule: TabRuleKind, Path: "live", Msg: "must match " + LiveSessionPattern.String()}
 	}
 	if res.Document != nil {
 		if err := checkTabDocument(res.Document, "document."); err != nil {
@@ -166,13 +172,16 @@ func checkTabBlock(b *TabBlock, path string) error {
 	if b.Title, err = tabText(b.Title, path+".title", TabMaxText, false); err != nil {
 		return err
 	}
+	// Only the content of its own type stays.
+	text, facts, people, caption, steps, phone := b.Text, b.Facts, b.People, b.Caption, b.Steps, b.Phone
+	b.Text, b.Facts, b.People, b.Caption, b.Steps, b.Phone = "", nil, nil, "", nil, nil
 	switch b.Type {
 	case BlockText:
-		if b.Text, err = tabText(b.Text, path+".text", TabMaxBlockText, true); err != nil {
+		if b.Text, err = tabText(text, path+".text", TabMaxBlockText, true); err != nil {
 			return err
 		}
-		b.Facts, b.People = nil, nil
 	case BlockFacts:
+		b.Facts = facts
 		if n := len(b.Facts); n < 1 || n > TabMaxFacts {
 			return &TabError{Rule: TabRuleCount, Path: path + ".facts", Msg: fmt.Sprintf("1 to %d facts, got %d", TabMaxFacts, n)}
 		}
@@ -185,19 +194,65 @@ func checkTabBlock(b *TabBlock, path string) error {
 				return err
 			}
 		}
-		b.Text, b.People = "", nil
 	case BlockPeople:
+		b.People = people
 		if n := len(b.People); n < 1 {
 			return &TabError{Rule: TabRuleCount, Path: path + ".people", Msg: "at least one person"}
 		}
 		if err := checkTabPeople(b.People, path+".people"); err != nil {
 			return err
 		}
-		b.Text, b.Facts = "", nil
-	default:
-		b.Text, b.Facts, b.People = "", nil, nil
+	case BlockQR:
+		if b.Text, b.Caption, err = checkTabQR(text, caption, path); err != nil {
+			return err
+		}
+	case BlockSteps:
+		if b.Steps, err = checkTabSteps(steps, path+".steps"); err != nil {
+			return err
+		}
+		if phone != nil && phone.Steps != nil {
+			s, err := checkTabSteps(phone.Steps, path+".phone.steps")
+			if err != nil {
+				return err
+			}
+			b.Phone = &TabBlockPhone{Steps: s}
+		}
 	}
 	return nil
+}
+
+// checkTabQR checks and cleans the text and caption of a BlockQR block: a text of 1..TabMaxQRText bytes, a caption of
+// at most TabMaxCaption characters.
+func checkTabQR(text, caption, path string) (string, string, error) {
+	text = CleanTabText(text)
+	switch {
+	case strings.TrimSpace(text) == "":
+		return "", "", &TabError{Rule: TabRuleLength, Path: path + ".text", Msg: "must not be empty"}
+	case len(text) > TabMaxQRText:
+		return "", "", &TabError{Rule: TabRuleLength, Path: path + ".text",
+			Msg: fmt.Sprintf("at most %d bytes, got %d", TabMaxQRText, len(text))}
+	}
+	caption, err := tabText(caption, path+".caption", TabMaxCaption, false)
+	if err != nil {
+		return "", "", err
+	}
+	return text, caption, nil
+}
+
+// checkTabSteps checks and cleans the steps of a BlockSteps block (or of its phone variant): 1..TabMaxSteps steps of
+// 1..TabMaxStep characters.
+func checkTabSteps(steps []string, path string) ([]string, error) {
+	if n := len(steps); n < 1 || n > TabMaxSteps {
+		return nil, &TabError{Rule: TabRuleCount, Path: path, Msg: fmt.Sprintf("1 to %d steps, got %d", TabMaxSteps, n)}
+	}
+	out := make([]string, len(steps))
+	for i, s := range steps {
+		var err error
+		if out[i], err = tabText(s, fmt.Sprintf("%s[%d]", path, i), TabMaxStep, true); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func decodeTab(raw []byte, into any) error {
@@ -235,6 +290,11 @@ func checkTabDocument(doc *TabDocument, prefix string) error {
 	if err := checkTabActions(doc.Actions, prefix+"actions", TabMaxDocActions); err != nil {
 		return err
 	}
+	if a := doc.Attention; a != nil {
+		if err := checkTabAttention(a, prefix+"attention", doc.Actions); err != nil {
+			return err
+		}
+	}
 	if e := doc.Empty; e != nil {
 		if e.Title, err = tabText(e.Title, prefix+"empty.title", TabMaxText, true); err != nil {
 			return err
@@ -260,6 +320,9 @@ func checkTabDocument(doc *TabDocument, prefix string) error {
 		if s.Preview < 0 || s.Preview > TabMaxRows {
 			return &TabError{Rule: TabRulePreview, Path: path + ".preview", Msg: fmt.Sprintf("must be 0..%d", TabMaxRows)}
 		}
+		if err := checkTabSectionExtras(s, path); err != nil {
+			return err
+		}
 		if rows += len(s.Rows); rows > TabMaxRows {
 			return &TabError{Rule: TabRuleCount, Path: path + ".rows", Msg: fmt.Sprintf("at most %d rows in all, got more", TabMaxRows)}
 		}
@@ -269,6 +332,59 @@ func checkTabDocument(doc *TabDocument, prefix string) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// checkTabSectionExtras checks and cleans a section's search placeholder and phone variant. A blank placeholder is the
+// hub's; a phone variant with nothing in it goes.
+func checkTabSectionExtras(s *TabSection, path string) error {
+	var err error
+	if s.Search.Placeholder, err = tabText(s.Search.Placeholder, path+".search", TabMaxSearch, false); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.Search.Placeholder) == "" {
+		s.Search.Placeholder = ""
+	}
+	if p := s.Phone; p != nil {
+		if p.Footer, err = tabText(p.Footer, path+".phone.footer", TabMaxFooter, false); err != nil {
+			return err
+		}
+		if p.Footer == "" {
+			s.Phone = nil
+		}
+	}
+	return nil
+}
+
+// checkTabAttention checks and cleans the attention card of a document whose own actions are docActions: a title, a
+// subtitle, a tone of ToneWarning or ToneDanger, and one action without a style whose id is none of docActions'.
+func checkTabAttention(a *TabAttention, path string, docActions []TabAction) error {
+	var err error
+	if a.Title, err = tabText(a.Title, path+".title", TabMaxText, true); err != nil {
+		return err
+	}
+	if a.Subtitle, err = tabText(a.Subtitle, path+".subtitle", TabMaxSubtitle, false); err != nil {
+		return err
+	}
+	switch a.Tone {
+	case "", ToneWarning, ToneDanger:
+	default:
+		return &TabError{Rule: TabRuleTone, Path: path + ".tone", Msg: "must be warning or danger"}
+	}
+	list := []TabAction{a.Action}
+	if err := checkTabActions(list, path+".action", 1); err != nil {
+		if te, ok := errors.AsType[*TabError](err); ok {
+			te.Path = strings.Replace(te.Path, path+".action[0]", path+".action", 1) // one action, not a list
+		}
+		return err
+	}
+	a.Action = list[0]
+	if a.Action.Style != "" && a.Action.Style != ActionDefault {
+		return &TabError{Rule: TabRuleStyle, Path: path + ".action.style", Msg: "the attention's action has no style"}
+	}
+	if slices.ContainsFunc(docActions, func(d TabAction) bool { return d.ID == a.Action.ID }) {
+		return &TabError{Rule: TabRuleDuplicate, Path: path + ".action.id", Msg: "the id repeats within its scope"}
 	}
 	return nil
 }
@@ -492,8 +608,39 @@ func checkTabActions(list []TabAction, path string, limit int) error {
 		case a.Confirm != "":
 			return &TabError{Rule: TabRuleForm, Path: apath + ".confirm", Msg: "an action that opens a form asks nothing first"}
 		}
+		if err := checkTabActionKind(a, apath); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// checkTabActionKind checks and cleans the kinds the apps run themselves: a copy of 1..TabMaxCopy characters, an https
+// url, a live session id; at most one of form, copy, url and live, and no confirm with the last three.
+func checkTabActionKind(a *TabAction, apath string) error {
+	kinds := 0
+	for _, set := range []bool{a.Form != "", a.Copy != "", a.URL != "", a.Live != ""} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds > 1 {
+		return &TabError{Rule: TabRuleKind, Path: apath, Msg: "at most one of form, copy, url and live"}
+	}
+	if a.Form == "" && kinds == 1 && a.Confirm != "" {
+		return &TabError{Rule: TabRuleKind, Path: apath + ".confirm", Msg: "an action with copy, url or live asks nothing first"}
+	}
+	var err error
+	switch {
+	case a.Copy != "":
+		// Required once given: a copy that cleans to nothing must not turn into an action the module gets.
+		a.Copy, err = tabText(a.Copy, apath+".copy", TabMaxCopy, true)
+	case a.URL != "":
+		err = tabURL(a.URL, apath+".url")
+	case a.Live != "" && !LiveSessionPattern.MatchString(a.Live):
+		err = &TabError{Rule: TabRuleKind, Path: apath + ".live", Msg: "must match " + LiveSessionPattern.String()}
+	}
+	return err
 }
 
 // CheckTabForms checks that every action of doc that opens a form (TabAction.Form) names one of forms, the
@@ -511,6 +658,11 @@ func CheckTabForms(doc TabDocument, forms map[string]Form) error {
 	}
 	if err := check(doc.Actions, "actions"); err != nil {
 		return err
+	}
+	if a := doc.Attention; a != nil {
+		if _, ok := forms[a.Action.Form]; a.Action.Form != "" && !ok {
+			return &TabError{Rule: TabRuleForm, Path: "attention.action.form", Msg: "names a form the manifest does not declare"}
+		}
 	}
 	for i, s := range doc.Sections {
 		for j, r := range s.Rows {

@@ -8,7 +8,7 @@
   "required": ["contract", "id", "name", "http", "tools"],
   "properties": {
     "contract": { "const": 1, "description": "The contract version." },
-    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$", "description": "The module id; the MCP URL is https://<hub>/mcp/<id>." },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,30}$", "not": { "const": "all" }, "description": "The module id; the MCP URL is https://<hub>/mcp/<id>. \"all\" is the hub's bundle." },
     "name": { "type": "string", "minLength": 1, "maxLength": 40 },
     "description": { "type": "string", "maxLength": 200 },
     "version": { "type": "string" },
@@ -122,6 +122,15 @@
         "pids": { "type": "integer", "minimum": 0, "maximum": 1024, "description": "The default is 256." }
       }
     },
+    "tunnel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kill_switch"],
+      "description": "The module's default for when an admin routes it through a WireGuard tunnel of the hub; the tunnel's own setting for the module wins.",
+      "properties": {
+        "kill_switch": { "type": "boolean", "description": "true: while the tunnel is down the module's traffic fails; false: it falls back to the server's own line." }
+      }
+    },
     "legacy_rest": { "type": "boolean", "deprecated": true, "description": "Ignored. Accepted so that manifests that still carry it parse; leave it out." },
     "person_delete": {
       "type": "boolean",
@@ -133,6 +142,14 @@
       "uniqueItems": true,
       "items": { "enum": ["alert", "call", "confirm"] },
       "description": "What the module may send to people's devices (alerts, calls, confirmations): serve GET /hub/v1/outbox, POST /hub/v1/outbox/ack and POST /hub/v1/notify/result."
+    },
+    "requests": {
+      "type": "boolean",
+      "description": "Ask the hub for operations (live sessions) over the request channel: serve GET /hub/v1/requests, which the hub keeps a long poll open to, and POST /hub/v1/requests/{id}/result."
+    },
+    "usage": {
+      "type": "boolean",
+      "description": "Report the bytes the module keeps for each account and the bytes that belong to no one: serve GET /hub/v1/usage (scope usage), which the hub asks at most every 10 minutes for the superadmin's resources page. Sizes only, never content."
     },
     "tab": {
       "type": "object",
@@ -177,7 +194,36 @@
           }
         }
       }
+    },
+    "workers": {
+      "type": "object",
+      "maxProperties": 4,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,20}$" },
+      "description": "On-demand worker containers, kind -> worker, one per person, from the module's image without its secrets, /data or database; serve POST /hub/v1/workers/{id}/release. Needs requests: true (the module asks for its workers over the request channel).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "max"],
+        "properties": {
+          "command": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "max": { "type": "integer", "minimum": 1, "maximum": 16, "description": "The ceiling of workers of this kind running on the server." },
+          "limits": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "memory": { "type": "string", "pattern": "^[0-9]{1,12}[kmgKMG]?$", "description": "At most 4g; the default is 512m." },
+              "cpus": { "type": "number", "minimum": 0, "maximum": 2, "description": "The default is 1." },
+              "pids": { "type": "integer", "minimum": 0, "maximum": 2048, "description": "The default is 256." }
+            }
+          },
+          "shm": { "type": "string", "pattern": "^[0-9]{1,12}[kmgKMG]?$", "description": "The size of /dev/shm, 64m to 2g; the default is 64m." },
+          "tmpfs": { "type": "string", "pattern": "^[0-9]{1,12}[kmgKMG]?$", "description": "The size of the writable /work, 64m to 8g; the default is 256m." }
+        }
+      }
     }
+  },
+  "dependentSchemas": {
+    "workers": { "required": ["requests"], "properties": { "requests": { "const": true } } }
   },
   "$defs": {
     "path": { "type": "string", "pattern": "^/", "not": { "pattern": "^/hub(/|$)" } },

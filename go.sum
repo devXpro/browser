@@ -1,7 +1,7 @@
 github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
 github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
-github.com/devXpro/family-hub v1.16.0 h1:SXCcG96IVDZfHLQPG8CKRNitb+eSXjcix4pBDpMJAPE=
-github.com/devXpro/family-hub v1.16.0/go.mod h1:yq0cO/YrL+Tno/ydwTGQYg5t6mlyNs0WKtAzQ/iPFKg=
+github.com/devXpro/family-hub v1.19.1-0.20261225054059-2963ce8b0c70 h1:x31HxoK/E/CjUq24yjTYP6RCczjfULPo1iU8Rm1jqvs=
+github.com/devXpro/family-hub v1.19.1-0.20261225054059-2963ce8b0c70/go.mod h1:DyacXwb8N8k8aQ5t56hnnG5GpeJKY6zKRpDeygk2b+U=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
 github.com/golang-jwt/jwt/v5 v5.3.1/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=

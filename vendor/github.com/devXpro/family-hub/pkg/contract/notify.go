@@ -67,6 +67,9 @@ type OutboxItem struct {
 	// URL is https only (alerts only): a tap on the notification opens it. Without one, a tap opens the module's tab
 	// when the module has one, else the app.
 	URL string `json:"url,omitempty"`
+	// Live names a live session of the module for the same person (alerts only, never with URL; live.go): a tap opens
+	// its viewer. The hub checks the id's form; the viewer checks the session when it opens.
+	Live *LiveRef `json:"live,omitempty"`
 	// Urgent asks for a time-sensitive alert, which breaks through Focus (alerts only).
 	Urgent bool `json:"urgent,omitempty"`
 	// RingFor is how long a call rings, ItemRingMin..ItemRingMax seconds; 0 means ItemRingDefault (calls only).
