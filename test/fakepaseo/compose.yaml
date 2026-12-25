@@ -1,0 +1,37 @@
+# The Camoufox Paseo stand-in for the fill bench (README.md), from the module's own image. Linux hosts only: Docker
+# Desktop on a Mac cannot share a Unix socket between a container and the host.
+#
+# FAKEPASEO_DIR is a host directory of the user who runs vaultd (FAKEPASEO_UID, FAKEPASEO_GID): the owner socket
+# (FAKEPASEO_DIR/sock/owner.sock, its directory 0700) and the agents' workspaces (FAKEPASEO_DIR/ws) go there, mounted
+# at the same path inside, because vaultd writes its drop file where the stand-in reports the agent's workspace.
+#
+#   FAKEPASEO_DIR=$HOME/fakepaseo FAKEPASEO_UID=$(id -u) FAKEPASEO_GID=$(id -g) \
+#     docker compose -f test/fakepaseo/compose.yaml up
+services:
+  fakepaseo:
+    image: ${FAKEPASEO_IMAGE:-brm-browser:camoufox}
+    user: "${FAKEPASEO_UID:?the uid of the user who runs vaultd}:${FAKEPASEO_GID:?the gid of that user}"
+    entrypoint: ["/app/venv/bin/python", "-I", "/app/fakepaseo/main.py"]
+    command:
+      - --socket
+      - ${FAKEPASEO_DIR:?a host directory for the socket and the workspaces}/sock/owner.sock
+      - --workspaces
+      - ${FAKEPASEO_DIR}/ws
+      - --work
+      - /work/fakepaseo
+    # The hub's worker box: read-only root, writable tmpfs only, no capabilities.
+    read_only: true
+    tmpfs:
+      - /work:rw,noexec,nosuid,size=4g,uid=${FAKEPASEO_UID},gid=${FAKEPASEO_GID}
+      - /tmp:rw,noexec,nosuid,size=64m
+    shm_size: 1g
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 6g
+    pids_limit: 2048
+    environment:
+      HOME: /work
+      TMPDIR: /work
+    volumes:
+      - ./:/app/fakepaseo:ro
+      - ${FAKEPASEO_DIR}:${FAKEPASEO_DIR}

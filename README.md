@@ -27,6 +27,18 @@ all.
   worker dials main, runs the browser under Xvfb, executes main's commands, and streams its screen for the live
   view.
 
+### The fill engine's operations
+
+vault's fill engine (vaultd's, made to run in Paseo) needs seven browser operations: list, open and close tabs,
+evaluate a page function (with a snapshot ref's element as its argument), reload, take Paseo's ARIA snapshot and put
+a file into a file input. The worker serves them on its own tabs as `engine.*` ops
+(`worker/browser_worker/engine_ops.py`), with Paseo's answers and error codes, for main's own fill engine only: no
+assistant tool maps to them. The snapshot and its ref table run in Camoufox's isolated world; a page function runs in
+the page's own world, as in Paseo (the browser starts with Camoufox's `main_world_eval`). Uploads carry the file's
+bytes, never a path. Every answer passes the worker's Redactor; `engine.protect`, called once a fill is over, hands it
+the login's values and puts the page guard on the password, as `vault.fill` does. `test/fakepaseo` serves the same
+operations as a Paseo stand-in for vault's fill bench.
+
 ### Requirements
 
 Family Hub **v1.18.0 or later**. The module uses the hub's workers, requests channel, live view and tunnels, and its
@@ -116,6 +128,7 @@ make e2e ENGINE=camoufox                              # the real image against t
 make check FAMILY_HUB=<family-hub checkout>           # the hub's module check (Docker)
 make check-stripped FAMILY_HUB=<family-hub checkout>  # the same, for a hub without workers, tunnel and requests yet
 make pins-age  # how old the pinned Chrome and Camoufox builds are; fails past 30 days
+make fakepaseo-test                                   # the Camoufox Paseo stand-in's tests (test/fakepaseo)
 ```
 
 The main process is Go 1.26 with vendored dependencies (the hub builds images without network secrets). The worker

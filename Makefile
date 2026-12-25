@@ -1,4 +1,4 @@
-.PHONY: test lint vendor image worker-test e2e e2e-sites check check-stripped pins-age
+.PHONY: test lint vendor image worker-test e2e e2e-sites check check-stripped pins-age fakepaseo-test fakepaseo
 
 # Bounded parallelism: the Mac is shared (briefs/RULES.md).
 GOFLAGS ?= -p=4
@@ -35,6 +35,15 @@ image:
 worker-test:
 	docker build -f $(DOCKERFILE) --target worker-test -t $(IMAGE)-worker-test .
 	worker/scripts/run-tests.sh $(IMAGE)-worker-test
+
+# The Camoufox Paseo stand-in for the fill bench (test/fakepaseo): its tests in the worker-test image, and a run from
+# IMAGE on a Linux host (FAKEPASEO_DIR, FAKEPASEO_UID and FAKEPASEO_GID: test/fakepaseo/compose.yaml).
+fakepaseo-test:
+	docker build -f $(DOCKERFILE) --target worker-test -t $(IMAGE)-worker-test .
+	test/fakepaseo/run-tests.sh $(IMAGE)-worker-test
+
+fakepaseo:
+	FAKEPASEO_IMAGE=$(IMAGE) docker compose -f test/fakepaseo/compose.yaml up
 
 # The real main and real workers of IMAGE against the fake hub (internal/fakehub) on the local Docker: the scripted
 # scenario on the fixture site (e2e), the no-login smoke on real sites (e2e-sites). SHOTS: a directory outside the
