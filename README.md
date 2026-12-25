@@ -138,9 +138,10 @@ These checks are the module's own (vault cannot see them):
 - **The person's running session, the bound tab.** A fill goes only into the person's running session the target
   names, into the tab `browser_login` bound (by its id, stable for the tab's life), and only while that tab is still
   the active one and its top-level page is on one of the login's origins. A target is bound for 30 minutes and dropped
-  when the browser stops. The mode (login or sign-up) comes only from the phone-signed context, and the envelope must
-  name the mode and the target of the key the receiver published for it: a sign-up's key exists only after its
-  pre-check passed, and a login's key never opens an envelope marked sign-up.
+  when the browser stops. The mode (login or sign-up) comes only from the phone-signed context; it must agree with the
+  phone's own mint mark (a sign-up's values are only ones the phone just made, never a stored login's), and the
+  envelope must name the mode and the target of the key the receiver published for it: a sign-up's key exists only
+  after its pre-check passed, and a login's key never opens an envelope marked sign-up.
 - **The session is the fill's alone.** main holds the session's gate alone from its check of the tab to the end of the
   fill: an assistant's tool or the person's input waits; no fill while the person has a hand-off open. The worker's
   page events of the fill are not used (a URL may hold a value until `engine.protect`).
