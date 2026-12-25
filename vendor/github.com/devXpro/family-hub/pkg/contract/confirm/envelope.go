@@ -38,6 +38,9 @@ type Envelope struct {
 	Bound  map[string]string `json:"bound,omitempty"`
 	// ApprovedAt is when the person approved, Unix milliseconds of the phone's clock.
 	ApprovedAt int64 `json:"approved_at"`
+	// Mint is set by the phone only on the envelope of a mint (contract.ConfirmMint), never on one opened from a
+	// stored bundle: the receiver tells a fresh value from a stored one by it, not by the module's Context.
+	Mint bool `json:"mint,omitempty"`
 	// DevicePub is the phone's device signing key (base64url of the 65-byte point), Sig its signature over
 	// Statement (r||s, base64url).
 	DevicePub string `json:"device_pub"`
@@ -46,7 +49,8 @@ type Envelope struct {
 
 // Statement is what Envelope.Sig signs: a Tuple of LabelEnvelopeSig, the hub, the module, the receiver id, the
 // short-lived key's id, the confirmation id, the request hash, the context, the number of values and each value's
-// key and value in byte order of the keys, the same for the bound values, and approved_at (decimal).
+// key and value in byte order of the keys, the same for the bound values, and approved_at (decimal); for a mint's
+// envelope (Mint) one more field, "mint". An envelope without Mint has exactly the statement it had before Mint existed.
 func (e Envelope) Statement(hub, module, receiver, keyKID string) []byte {
 	f := []string{LabelEnvelopeSig, hub, module, receiver, keyKID, e.Confirm, e.Request, e.Context}
 	for _, m := range []map[string]string{e.Values, e.Bound} {
@@ -56,6 +60,9 @@ func (e Envelope) Statement(hub, module, receiver, keyKID string) []byte {
 		}
 	}
 	f = append(f, itoa(e.ApprovedAt))
+	if e.Mint {
+		f = append(f, "mint")
+	}
 	return strs(f...)
 }
 
@@ -105,7 +112,8 @@ func ParseEnvelope(value string) (kid string, ciphertext []byte, err error) {
 // module on hub, for the confirmation confirmID, checks that the envelope names that confirmation and that its
 // signature verifies with its DevicePub. A value sealed to another key gives ErrUnknownKey, a bad signature
 // ErrSignature, anything else ErrOpen. The receiver still checks DevicePub against the device keys it pinned, Context
-// against what it asked for, and overwrites the values after use.
+// against what it asked for, Mint against what it asked for (values it asked the phone to make only from an envelope
+// with Mint, stored values only from one without), and overwrites the values after use.
 func OpenEnvelope(priv *ecdh.PrivateKey, value, hub, module, receiver, confirmID string) (Envelope, error) {
 	kid, ct, err := ParseEnvelope(value)
 	if err != nil {

@@ -170,10 +170,12 @@ func TestSignupEventRefusals(t *testing.T) {
 	}
 }
 
-// The mode comes from the phone-signed context only, and must be the key's, as its target must (SR-A M1): a sign-up's
-// envelope for a login key (no pre-check ran), a login's for a sign-up key, another mode, or another target than the
-// key's is refused; a sign-up's envelope needs its login.
+// The mode comes from the phone-signed context only; it must agree with the phone's own mint mark, and be the key's,
+// as its target must (SR-A M1): a sign-up's envelope for a login key (no pre-check ran), a login's for a sign-up key,
+// another mode, a mark the context does not match, or another target than the key's is refused; a sign-up's envelope
+// needs its login.
 func TestSignupEnvelopeMode(t *testing.T) {
+	yes, no := true, false
 	for i, tc := range []struct {
 		name    string
 		signup  bool // the key is a sign-up's
@@ -184,6 +186,12 @@ func TestSignupEnvelopeMode(t *testing.T) {
 		{"a sign-up for a login key", false, vaulttest.Login{Login: markerLogin, Mode: wire.ModeSignup}, "envelope_invalid", "mode"},
 		{"a login for a sign-up key", true, vaulttest.Login{Login: markerLogin}, "envelope_invalid", "mode"},
 		{"another mode", true, vaulttest.Login{Login: markerLogin, Mode: "magic"}, "envelope_invalid", "context"},
+		// The phone's mint mark must agree with the context's mode (SR-A M1): a stored login marked as a sign-up's
+		// context never reaches a sign-up form, nor a mint's values a login.
+		{"a sign-up's context without the mint mark", true, vaulttest.Login{Login: markerLogin, Mode: wire.ModeSignup,
+			Mint: &no}, "envelope_invalid", "context"},
+		{"a login's context with the mint mark", false, vaulttest.Login{Login: markerLogin, Mint: &yes},
+			"envelope_invalid", "context"},
 		{"another target than the key's", true, vaulttest.Login{Login: markerLogin, Mode: wire.ModeSignup,
 			Target: receiver.Target("s-0123456789abcdef", "1766650000000-ffffffffffff")}, "envelope_invalid", "target"},
 		{"a sign-up without a login", true, vaulttest.Login{Mode: wire.ModeSignup}, "envelope_invalid", "values"},

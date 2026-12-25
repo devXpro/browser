@@ -31,12 +31,13 @@ const (
 const generateBasicGroup = 7
 
 // GenerateLength is the length of the value the phone makes for r: the asked length within the phone's floor
-// (contract.GenerateFloor, but contract.GenerateMinLength when Max is below the floor), the site's Min and its Max
-// (contract.GenerateMaxLength when none). ErrRules when Min and the floor exceed Max.
+// (contract.GenerateFloor, or Max when the site caps lower, never under contract.GenerateMinLength: max(8, min(12,
+// Max))), the site's Min and its Max (contract.GenerateMaxLength when none). ErrRules when Min and the floor exceed
+// Max.
 func GenerateLength(r contract.GenerateRule) (int, error) {
 	floor := contract.GenerateFloor
-	if r.Max >= contract.GenerateMinLength && r.Max < contract.GenerateFloor {
-		floor = contract.GenerateMinLength
+	if r.Max > 0 && r.Max < contract.GenerateFloor {
+		floor = max(contract.GenerateMinLength, r.Max)
 	}
 	lo := max(floor, r.Min)
 	hi := contract.GenerateMaxLength
@@ -68,7 +69,8 @@ func generateAlphabet(symbols string) (string, bool) {
 // and a digit (and a symbol for contract.SymbolsExtended), no run of one character longer than r.MaxConsecutive (when
 // set) and, when r.Pattern is set and match is not nil, match(candidate) holds; else the next candidate is drawn.
 // After contract.GenerateMaxTries candidates, or for an unknown Symbols, it is ErrRules; an error of rng is returned
-// as is. The caller owns the value and overwrites it after use.
+// as is. The value is a Go string, which nobody can overwrite (only the candidate buffers are cleared): Generate is for
+// tests and Go clients (a fake phone, a test stand); the phone makes its values in its own code and wipes them.
 func Generate(rng io.Reader, r contract.GenerateRule, match func(string) bool) (string, error) {
 	n, err := GenerateLength(r)
 	if err != nil {
@@ -97,7 +99,9 @@ func Generate(rng io.Reader, r contract.GenerateRule, match func(string) bool) (
 			c[i] = alphabet[k]
 		}
 		if acceptCandidate(c, r, match) {
-			return string(c), nil
+			v := string(c)
+			clear(c)
+			return v, nil
 		}
 	}
 	clear(c)

@@ -567,6 +567,11 @@ func (m *Manager) openAndFill(r *person, pr *Pairing, req, value string, rounds 
 		c.Exp <= m.now().Unix() || c.Mode != "" && c.Mode != wire.ModeSignup {
 		return wire.OutcomeEnvelopeInvalid, "context"
 	}
+	if (c.Mode == wire.ModeSignup) != env.Mint {
+		// The phone marks a mint's envelope under its signature (SR-A M1): a sign-up's values are only ones it just
+		// made, and a stored login's never go into a sign-up form, whatever the module's context says.
+		return wire.OutcomeEnvelopeInvalid, "context"
+	}
 	if c.Mode != mode {
 		// A sign-up's envelope only for a key published after its tab passed the pre-check, a login's only for a
 		// login's key (SR-A M1: an honest login's key never opens an envelope marked sign-up).

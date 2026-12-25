@@ -1,7 +1,7 @@
 github.com/coder/websocket v1.8.17 h1:nA5x7JVYEZI8GU0EG97skw9fhLA7pmsODOSM8En1JdU=
 github.com/coder/websocket v1.8.17/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
-github.com/devXpro/family-hub v1.19.1-0.20261225060947-f47888eab1bd h1:3FSwe8lW8xoCTDm/00TC4desMC1A/U8+1kEX10WbCgk=
-github.com/devXpro/family-hub v1.19.1-0.20261225060947-f47888eab1bd/go.mod h1:DyacXwb8N8k8aQ5t56hnnG5GpeJKY6zKRpDeygk2b+U=
+github.com/devXpro/family-hub v1.19.1-0.20261225065138-128b00fa2e90 h1:wBu7//uDi1CZtowizkf5YTbTeH5IOUV2a1rQ7KMQ8EA=
+github.com/devXpro/family-hub v1.19.1-0.20261225065138-128b00fa2e90/go.mod h1:DyacXwb8N8k8aQ5t56hnnG5GpeJKY6zKRpDeygk2b+U=
 github.com/devXpro/vault v1.3.2-0.20261225061307-3c9480b93323 h1:cMDwTJC87PL6u7QfDShBn6ZD+JtCKQ82x0RtVGowmgM=
 github.com/devXpro/vault v1.3.2-0.20261225061307-3c9480b93323/go.mod h1:BpYETb29eyLyyjNlhDqBnMhUqs1ERL7qD0NkWXHpiUI=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=

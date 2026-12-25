@@ -201,7 +201,7 @@ func (v *Vault) KeyNeededSignup(rcv, req, target, site, login string) {
 }
 
 // Login is what the phone seals: the record's site, login and password, and the context vault wrote (Mode: a
-// sign-up's, wire.ModeSignup).
+// sign-up's, wire.ModeSignup). The phone marks a sign-up's envelope as a mint's (Mint overrides that).
 type Login struct {
 	Site     string
 	Login    string
@@ -213,6 +213,8 @@ type Login struct {
 	Signer *ecdsa.PrivateKey
 	// Context overrides the context.
 	Context string
+	// Mint overrides the phone's mint mark (set for a sign-up).
+	Mint *bool
 }
 
 // Envelope plays the phone: it seals l to key and queues the envelope for the receiver until its report.
@@ -231,13 +233,17 @@ func (v *Vault) Envelope(key Key, l Login) error {
 	if l.Login != "" {
 		values["login"] = l.Login
 	}
+	mint := l.Mode == wire.ModeSignup
+	if l.Mint != nil {
+		mint = *l.Mint
+	}
 	signer := v.Device
 	if l.Signer != nil {
 		signer = l.Signer
 	}
 	env, err := confirm.SealEnvelope(signer, key.Pub, confirm.Envelope{V: 1, Confirm: "vault:" + key.Req,
 		Request: "req-hash", Context: ctxJSON, Values: values, Bound: map[string]string{"site": l.Site},
-		ApprovedAt: time.Now().UnixMilli()}, v.Issuer, wire.Module, key.Rcv)
+		ApprovedAt: time.Now().UnixMilli(), Mint: mint}, v.Issuer, wire.Module, key.Rcv)
 	if err != nil {
 		return err
 	}

@@ -5,7 +5,7 @@ github.com/coder/websocket/internal/bpool
 github.com/coder/websocket/internal/errd
 github.com/coder/websocket/internal/util
 github.com/coder/websocket/internal/wsjs
-# github.com/devXpro/family-hub v1.19.1-0.20261225060947-f47888eab1bd
+# github.com/devXpro/family-hub v1.19.1-0.20261225065138-128b00fa2e90
 ## explicit; go 1.26.0
 github.com/devXpro/family-hub/pkg/contract
 github.com/devXpro/family-hub/pkg/contract/confirm
