@@ -27,17 +27,30 @@ all.
   worker dials main, runs the browser under Xvfb, executes main's commands, and streams its screen for the live
   view.
 
-### The fill engine's operations
+### Vault fills: the shared fill engine
 
-vault's fill engine (vaultd's, made to run in Paseo) needs seven browser operations: list, open and close tabs,
-evaluate a page function (with a snapshot ref's element as its argument), reload, take Paseo's ARIA snapshot and put
-a file into a file input. The worker serves them on its own tabs as `engine.*` ops
-(`worker/browser_worker/engine_ops.py`), with Paseo's answers and error codes, for main's own fill engine only: no
-assistant tool maps to them. The snapshot and its ref table run in Camoufox's isolated world; a page function runs in
-the page's own world, as in Paseo (the browser starts with Camoufox's `main_world_eval`). Uploads carry the file's
-bytes, never a path. Every answer passes the worker's Redactor; `engine.protect`, called once a fill is over, hands it
-the login's values and puts the page guard on the password, as `vault.fill` does. `test/fakepaseo` serves the same
-operations as a Paseo stand-in for vault's fill bench.
+main fills a login or a sign-up the person approved with vault's own fill engine (the package
+`github.com/devXpro/vault/fill`, the one vaultd runs in Paseo), over a driver of its own (`internal/vaultfill`). The
+engine needs seven browser operations: list, open and close tabs, evaluate a page function (with a snapshot ref's
+element as its argument), reload, take Paseo's ARIA snapshot and put a file into a file input. The worker serves them on
+its own tabs as `engine.*` ops (`worker/browser_worker/engine_ops.py`), with Paseo's answers and error codes, for main's
+fills only: no assistant tool maps to them. The snapshot and its ref table run in Camoufox's isolated world; a page
+function runs in the page's own world, as in Paseo (the browser starts with Camoufox's `main_world_eval`). Uploads
+carry the file's bytes (the engine's ciphertext), never a path.
+
+Around the engine, main holds the person's session alone for the whole fill: no assistant tool and no input of the
+person reaches the page meanwhile, and the worker's page events of the fill are not used. `engine.begin` and
+`engine.end` open and close the fill's window in the worker, in which a page dialog is answered as it opens (alert
+accepted, confirm and prompt dismissed, as Paseo does while it runs a command), so that no page function waits behind
+one; `engine.end` also makes the tab the assistant goes on in the active one. `engine.protect`, sent once the engine is
+done as a secret frame, hands the worker's Redactor the values (masked in every later answer and event) and puts the
+page guard on the password. `test/fakepaseo` serves the same operations as a Paseo stand-in for vault's fill bench.
+
+A **sign-up** (`vault_signup`): `browser_login` binds the sign-up page as it binds a login page. When Vault asks for the
+key, the receiver first runs the engine's value-free pre-check on that tab (a sign-up form there, its login field empty
+or the new account's login, its password rules); a refusal ends the request before the phone rings, a pass publishes
+the key with the form's rules. The phone makes the password; the engine fills it into the sign-up form in the
+assistant's own tab (the login too when its field is empty), sends the form at once, and empties the fields.
 
 ### Requirements
 
@@ -86,7 +99,7 @@ Read tools look, write tools act; the hub's consent screen shows which is which.
 | Navigation | `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload` |
 | Input | `browser_click`, `browser_hover`, `browser_drag`, `browser_type`, `browser_fill`, `browser_select`, `browser_press`, `browser_scroll`, `browser_dialog` |
 | Tabs | `browser_tab_open`, `browser_tab_select`, `browser_tab_close` |
-| Login and the person | `browser_login` (prepares a Vault login for the open login page; the assistant then calls Vault's `vault_login`), `browser_handoff` (the person takes over in the live view) |
+| Login and the person | `browser_login` (prepares a Vault login or sign-up for the open page; the assistant then calls Vault's `vault_login` or `vault_signup`), `browser_handoff` (the person takes over in the live view) |
 | Files | `browser_files`, `browser_file_read` (read; files up to 100 KB also as base64), `browser_upload`, `browser_file_publish` (a share link, 24 hours by default), `browser_file_unpublish`, `browser_file_delete` |
 | Profile | `browser_sites` (read: the sites the profile keeps data for), `browser_site_clear`, `browser_profile_reset` |
 
@@ -102,9 +115,10 @@ most 100 MB a file and 1 GB in all.
 - **The worker box** has no module secret, no key, no database and no volume; it reaches main and the web only. A
   page that breaks the browser reaches that one person's open profile and nothing else.
 - **Passwords never reach the assistant.** Vault seals the person's login on their phone, after Face ID, to a
-  short-lived key of the module's receiver; main opens it, checks it, has the worker fill it only on the login's
-  exact site, and overwrites it. Tool answers, logs and errors never carry a login, a password or what an assistant
-  typed into a field; the tests look for them.
+  short-lived key of the module's receiver; main opens it, checks it, has vault's fill engine fill it only on the
+  login's exact site (below), and overwrites it. A sign-up's new password is made by the phone and goes the same way.
+  Tool answers, logs and errors never carry a login, a password or what an assistant typed into a field; the tests
+  look for them.
 - **Pages are data, never instructions.** Every text a page wrote reaches the assistant between
   `[[page <id>]]` and `[[/page <id>]]` markers with a random id, which a page cannot forge or close. There is no tool
   that runs JavaScript.
@@ -116,6 +130,45 @@ most 100 MB a file and 1 GB in all.
   days, or until removed), and stop working at once when unpublished or when the file is deleted. A link is a
   capability: whoever holds it can download the file until it expires or the person removes it, also after the
   person's access to the module changes. Share long-lived links only where that is fine.
+
+### Where a Vault fill goes (vault's THREATS 4.17)
+
+These checks are the module's own (vault cannot see them):
+
+- **The person's running session, the bound tab.** A fill goes only into the person's running session the target
+  names, into the tab `browser_login` bound (by its id, stable for the tab's life), and only while that tab is still
+  the active one and its top-level page is on one of the login's origins. A target is bound for 30 minutes and dropped
+  when the browser stops. The mode (login or sign-up) comes only from the phone-signed context, and the envelope must
+  name the mode and the target of the key the receiver published for it: a sign-up's key exists only after its
+  pre-check passed, and a login's key never opens an envelope marked sign-up.
+- **The session is the fill's alone.** main holds the session's gate alone from its check of the tab to the end of the
+  fill: an assistant's tool or the person's input waits; no fill while the person has a hand-off open. The worker's
+  page events of the fill are not used (a URL may hold a value until `engine.protect`).
+- **The engine's checks, in the page, at the moment of filling** (vault's `fill/js/arm.js`): the document's origin and
+  its top-level page's origin are the login's; the form's `action` (or the submit button's `formaction`) stays on that
+  origin and the form sends by POST; a login never fills a sign-up or password-change form, a sign-up only a sign-up
+  form (never a `current-password` field, three or more password fields, a filled password field, or a login field
+  holding another login). A login fills in a tab of the engine's own and hands it over after a login that went on; a
+  page that sends the password in a URL gets its tab closed. A navigation aborts a fill by itself: the values exist
+  only in the armed document, which decrypts them from the upload; a new document has neither the listener nor the key.
+- **The page's main world.** The engine's page functions run in the page's own world (Camoufox's `main_world_eval`),
+  as vaultd's do in Paseo: vault's accepted model (its THREATS 4.2), no longer the isolated world of the module's
+  filler before v1.2. What that gave (the page's scripts could not see or hook the filler's code) is replaced by the
+  engine's checks: the values travel only as AES-GCM ciphertext through a file input, their one-time key only in the
+  page function's text; the builtins on the value path are checked against a pristine realm before use (a replaced
+  one ends the fill `backend_unavailable`/`page_builtins`); the form is sent at once and every filled field and every
+  password field emptied after. The snapshot's ref table stays in the isolated world, out of the page's reach. A page
+  that hooks its own document's events can still see a value as it is pasted (vault's THREATS 4.20 residual for
+  sign-ups in the assistant's own tab; for a login, the engine's own tab has run no script of the assistant).
+- **After the fill** the worker masks the values in every answer and event it sends, and keeps a field holding the
+  password a password field, for the rest of the browser's life; a sign-up's login (the assistant's own) is not
+  masked. The browser keeps no submitted value: password saving, form history, address and card autofill and the
+  session store's form data are off, and the profile the worker hands back holds only cookies, the sites' storage and
+  permissions.
+
+What is left: a misled assistant can still choose which page of the right origin gets filled (the person approves the
+site, not the page), and, for a sign-up, a listener it planted in its own tab before the fill can catch the new
+password (vault's THREATS 4.20).
 
 ## Development
 
@@ -129,6 +182,7 @@ make check FAMILY_HUB=<family-hub checkout>           # the hub's module check (
 make check-stripped FAMILY_HUB=<family-hub checkout>  # the same, for a hub without workers, tunnel and requests yet
 make pins-age  # how old the pinned Chrome and Camoufox builds are; fails past 30 days
 make fakepaseo-test                                   # the Camoufox Paseo stand-in's tests (test/fakepaseo)
+make engine-e2e IMAGE=brm-browser:camoufox            # vault's fill engine through the real worker (test/enginefill)
 ```
 
 The main process is Go 1.26 with vendored dependencies (the hub builds images without network secrets). The worker
