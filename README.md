@@ -149,8 +149,9 @@ These checks are the module's own (vault cannot see them):
   its top-level page's origin are the login's; the form's `action` (or the submit button's `formaction`) stays on that
   origin and the form sends by POST; a login never fills a sign-up or password-change form, a sign-up only a sign-up
   form (never a `current-password` field, three or more password fields, a filled password field, or a login field
-  holding another login). A login fills in a tab of the engine's own and hands it over after a login that went on; a
-  page that sends the password in a URL gets its tab closed. A navigation aborts a fill by itself: the values exist
+  holding another login). A login fills in a tab of the engine's own and hands it over after a login that went on, or
+  that a challenge stopped (`captcha`: the page stays the active tab, and the person solves it with
+  `browser_handoff`); a page that sends the password in a URL gets its tab closed. A navigation aborts a fill by itself: the values exist
   only in the armed document, which decrypts them from the upload; a new document has neither the listener nor the key.
 - **The page's main world.** The engine's page functions run in the page's own world (Camoufox's `main_world_eval`),
   as vaultd's do in Paseo: vault's accepted model (its THREATS 4.2), no longer the isolated world of the module's
