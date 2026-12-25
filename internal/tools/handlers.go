@@ -115,7 +115,7 @@ type tabIn struct {
 }
 
 type loginIn struct {
-	Site string `json:"site,omitempty" jsonschema:"the site of the open login page, e.g. https://bank.example.com/login"`
+	Site string `json:"site,omitempty" jsonschema:"the site of the open login or sign-up page, e.g. https://bank.example.com/login"`
 }
 
 type handoffIn struct {
@@ -985,7 +985,7 @@ func (s *Service) tabIndexed(op string) handler[tabIn] {
 
 func (s *Service) login(ctx context.Context, c session.Caller, a *answer, in loginIn) error {
 	if in.Site == "" || len(in.Site) > maxSite {
-		return invalid("site is required: the address of the open login page")
+		return invalid("site is required: the address of the open login or sign-up page")
 	}
 	if _, err := origin.One(in.Site); err != nil {
 		return invalid("site must be an https address, e.g. https://bank.example.com/login")
@@ -999,17 +999,19 @@ func (s *Service) login(ctx context.Context, c session.Caller, a *answer, in log
 		return refuse("vault_starting", "The browser's Vault connection is starting. Call browser_login again in a "+
 			"few seconds.")
 	case errors.Is(err, session.ErrWrongPage), errors.Is(err, session.ErrNoTab):
-		return refuse("wrong_page", "The active tab is not on that site. Open the site's login page in the active "+
-			"tab with browser_navigate, then call browser_login again.")
+		return refuse("wrong_page", "The active tab is not on that site. Open the site's login page (or its sign-up "+
+			"page) in the active tab with browser_navigate, then call browser_login again.")
 	case err != nil:
 		return err
 	}
 	a.data["status"] = "ready"
 	a.data["vault_login"] = map[string]string{"site": prep.Site, "receiver": prep.Receiver, "target": prep.Target}
-	a.say("Ready for Vault. Now call vault_login (the Vault connector) with site %q, receiver %q and target %q, tell "+
-		"the person the code it answers, and wait with vault_wait. The person approves on their iPhone with Face ID; "+
-		"the login and password then go from the phone straight into this browser and you never see them. The "+
-		"target works for 30 minutes.", prep.Site, prep.Receiver, prep.Target)
+	a.data["vault_signup"] = map[string]string{"receiver": prep.Receiver, "target": prep.Target}
+	a.say("Ready for Vault. For a login call vault_login with site %q, receiver %q and target %q; for a sign-up call "+
+		"vault_signup with the sign-up page's address, the new account's login, receiver %q and target %q. Tell the "+
+		"person the code it answers and wait with vault_wait. The person approves on their iPhone with Face ID; the "+
+		"values then go from the phone straight into this browser and you never see them. The target works for 30 "+
+		"minutes.", prep.Site, prep.Receiver, prep.Target, prep.Receiver, prep.Target)
 	return nil
 }
 

@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/devXpro/vault/fill"
 
 	"github.com/devXpro/browser/internal/hubapi"
 	"github.com/devXpro/browser/internal/origin"
 	"github.com/devXpro/browser/internal/receiver"
 	"github.com/devXpro/browser/internal/store"
 	"github.com/devXpro/browser/internal/untrusted"
+	"github.com/devXpro/browser/internal/vaultfill"
+	wire "github.com/devXpro/browser/internal/vaultwire"
 	"github.com/devXpro/browser/internal/worker"
 )
 
@@ -178,7 +181,12 @@ func (m *Manager) onEvent(s *Session, e worker.Event) {
 		m.mu.Unlock()
 	case worker.EventPageChanged:
 		var pc worker.PageChanged
-		if e.Decode(&pc) == nil {
+		m.mu.Lock()
+		filling := s.vaultFill
+		m.mu.Unlock()
+		if !filling && e.Decode(&pc) == nil {
+			// During a Vault fill a page's URL or title may hold a value the worker does not mask yet: the fill's end
+			// makes the worker tell the page again, masked.
 			m.notePage(s, mustJSON(pc))
 		}
 	case worker.EventFocus:
@@ -374,159 +382,95 @@ func parseDownloads(raw json.RawMessage) []worker.Download {
 	return append(b.Downloads, b.Items...)
 }
 
-// Tab is one tab as tabs.list gives it (open in the design: index, url, title, active).
-type Tab struct {
-	Index  int    `json:"index"`
-	URL    string `json:"url"`
-	Title  string `json:"title"`
-	Active bool   `json:"active"`
-}
-
-// parseTabs reads tabs.list's answer: {"tabs": [...], "active"?: n} or a bare array.
-func parseTabs(raw json.RawMessage) []Tab {
-	var tabs []Tab
-	if json.Unmarshal(raw, &tabs) == nil {
-		return tabs
-	}
-	var b struct {
-		Tabs   []Tab `json:"tabs"`
-		Active *int  `json:"active"`
-	}
-	if json.Unmarshal(raw, &b) != nil {
-		return nil
-	}
-	if b.Active != nil {
-		for i := range b.Tabs {
-			b.Tabs[i].Active = b.Tabs[i].Index == *b.Active
-		}
-	}
-	return b.Tabs
-}
-
-func activeTab(tabs []Tab) (Tab, bool) {
-	for _, t := range tabs {
-		if t.Active {
-			return t, true
-		}
-	}
-	if len(tabs) == 1 {
-		return tabs[0], true
-	}
-	return Tab{}, false
-}
-
-// Fill is the receiver's fill (receiver.Filler): a login the person approved, into their own running session the
-// target names, on the active tab when it still is the one browser_login bound and is on one of the login's origins.
-// The worker checks the top-level origin again at the moment of filling (vault.fill), clears the fields after, and
-// never echoes a value.
+// Fill is the receiver's fill (receiver.Filler): a login or a sign-up the person approved, into their own running
+// session the target names, on its bound tab while that is still the active one, by vault's fill engine over the
+// worker's engine ops (internal/vaultfill). The session is the fill's alone from its check of the tab to the end: every
+// other page op, the person's input included, waits behind it (SR2 H1), and the worker's page events are not used
+// until the values went to the worker's guards. Its wait for the session is bounded on its own (the deadline minus
+// Within) and ends when the session begins to stop; its own time starts once it has the session (SR2 N-I7).
 func (m *Manager) Fill(ctx context.Context, p store.Person, req receiver.FillRequest) receiver.FillResult {
-	m.mu.Lock()
-	s := m.sessions[p]
-	var conn *worker.Conn
-	if s != nil && s.State == StateRunning && s.ID == req.Session {
-		conn = s.conn
-	}
-	m.mu.Unlock()
-	if conn == nil {
-		return receiver.FillResult{Outcome: "target_gone", Detail: "no_session"}
-	}
-	// The session is the fill's alone, from the check of the tab to the worker's answer (SR2 H1): every other page op
-	// waits behind it, so nothing moves the page or the focus while the login is typed.
-	// Its wait is bounded on its own (the deadline minus Within), and ends when the session begins to stop; its own
-	// time starts once it has the session (SR2 N-I7).
-	gctx, cancel := context.WithTimeout(ctx, max(0, time.Until(req.Deadline)-req.Within))
-	defer cancel()
-	defer context.AfterFunc(s.end, cancel)()
-	if err := s.gate.acquire(gctx, true); err != nil {
-		return receiver.FillResult{Outcome: "timeout", Detail: "session_busy"}
+	s, conn, res, ok := m.vaultSession(ctx, p, req.Session, time.Until(req.Deadline)-req.Within, wire.OutcomeTimeout)
+	if !ok {
+		return res
 	}
 	defer s.gate.release(true)
-	if m.handedOver(s) {
-		// The person acts in the live view: their clicks could move the focus while the login is typed.
-		return receiver.FillResult{Outcome: "backend_unavailable", Detail: "handoff_open"}
-	}
-	raw, err := conn.Call(ctx, worker.OpTabsList, map[string]any{}, 0)
-	if err != nil {
-		return receiver.FillResult{Outcome: "backend_unavailable", Detail: "tabs"}
-	}
-	tab, ok := activeTab(parseTabs(raw))
-	if !ok || strconv.Itoa(tab.Index) != req.Tab {
-		return receiver.FillResult{Outcome: "target_gone", Detail: "tab_changed"}
-	}
-	o := origin.Of(tab.URL)
-	if o == "" || !slices.Contains(req.Origins, o) {
-		return receiver.FillResult{Outcome: "wrong_site", Detail: "tab_origin"}
-	}
 	timeout := min(time.Until(req.Deadline), req.Within)
 	if req.Within <= 0 {
 		timeout = time.Until(req.Deadline)
 	}
 	if timeout <= 0 {
-		return receiver.FillResult{Outcome: "timeout", Detail: "deadline"}
+		return receiver.FillResult{Outcome: wire.OutcomeTimeout, Detail: "deadline"}
 	}
-	// The values go into the frame as bytes, never a Go string, and the frame is zeroed once sent (SR1 L16).
-	res, err := conn.CallSecret(ctx, worker.OpVaultFill, []worker.Field{{Name: "origin", Value: []byte(o)},
-		{Name: "username", Value: req.Login}, {Name: "password", Value: req.Password}}, timeout)
-	out := fillOutcome(res, err)
 	m.mu.Lock()
-	s.LastLogin = &Login{Origin: o, Outcome: out.Outcome, At: m.now()}
+	s.vaultFill = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		s.vaultFill = false
+		m.mu.Unlock()
+	}()
+	r, info := vaultfill.Fill(ctx, conn, m.cfg.FillEngine, vaultfill.Request{Tab: req.Tab, Origins: req.Origins,
+		URL: req.URL, Mode: req.Mode, Login: req.Login, Password: req.Password, Deadline: time.Now().Add(timeout)})
+	out := receiver.FillResult{Outcome: string(r.Outcome), Detail: r.Detail}
+	m.mu.Lock()
+	if info.Began {
+		s.Dialog = nil // the fill's window answered every dialog that was open
+	}
+	if info.Origin != "" {
+		s.LastLogin = &Login{Origin: info.Origin, Outcome: out.Outcome, At: m.now()}
+	}
 	s.LastCall = m.now()
 	m.mu.Unlock()
 	return out
 }
 
-// fillOutcome maps vault.fill's answer to vault's outcomes (vault docs/PROTOCOL.md §9.7). The design leaves the
-// answer open; the worker branch answers {"filled": ["username", "password"], "submitted": true, "second_step"?}
-// and refuses with origin_mismatch, frame_origin_mismatch, no_fields or stale_ref. A worker that answers a vault
-// outcome itself ({"outcome", "detail"}) is taken at its word.
-func fillOutcome(res json.RawMessage, err error) receiver.FillResult {
-	var we *worker.Error
-	switch {
-	case errors.As(err, &we):
-		switch we.Code {
-		case "origin_mismatch", "wrong_origin", "wrong_site":
-			return receiver.FillResult{Outcome: "wrong_site", Detail: "page_origin"}
-		case "frame_origin_mismatch":
-			return receiver.FillResult{Outcome: "wrong_site", Detail: "frame_origin"}
-		case "no_fields", "no_login_form", "not_found", "stale_ref":
-			return receiver.FillResult{Outcome: "no_login_form", Detail: "no_fields"}
-		case "timeout":
-			return receiver.FillResult{Outcome: "timeout", Detail: "worker"}
-		}
-		return receiver.FillResult{Outcome: "backend_unavailable", Detail: "worker"}
-	case errors.Is(err, worker.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
-		return receiver.FillResult{Outcome: "timeout", Detail: "deadline"}
-	case err != nil:
-		return receiver.FillResult{Outcome: "backend_unavailable", Detail: "worker"}
+// Precheck is the receiver's look at a sign-up's bound tab before it publishes its key (receiver.Filler): no value
+// exists yet. It holds the session as a fill does, at most for the pre-check's time.
+func (m *Manager) Precheck(ctx context.Context, p store.Person, req receiver.PrecheckRequest) receiver.PrecheckResult {
+	wait := time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		wait = max(wait, time.Until(dl)-fill.MaxPrecheck)
 	}
-	var b struct {
-		Outcome    string   `json:"outcome"`
-		Detail     string   `json:"detail"`
-		Filled     []string `json:"filled"`
-		Submitted  *bool    `json:"submitted"`
-		SecondStep string   `json:"second_step"`
+	s, conn, res, ok := m.vaultSession(ctx, p, req.Session, wait, wire.OutcomeBackendUnavailable)
+	if !ok {
+		return receiver.PrecheckResult{Outcome: res.Outcome, Detail: res.Detail}
 	}
-	_ = json.Unmarshal(res, &b)
-	switch {
-	case b.Outcome != "":
-		// Vault's fixed words only: this outcome is reported and shown in browser_status (SR1 L2).
-		if !receiver.ValidOutcome(b.Outcome) {
-			return receiver.FillResult{Outcome: "backend_unavailable", Detail: "outcome"}
-		}
-		if !receiver.ValidDetail(b.Detail) {
-			b.Detail = ""
-		}
-		return receiver.FillResult{Outcome: b.Outcome, Detail: b.Detail}
-	case b.Submitted == nil || !*b.Submitted:
-		return receiver.FillResult{Outcome: "not_accepted", Detail: "worker"}
-	case slices.Contains(b.Filled, "password") || b.Filled == nil:
-		// The password went out; the worker does not watch whether the site took it.
-		return receiver.FillResult{Outcome: "done", Detail: "unchecked"}
-	case b.SecondStep == "origin_changed":
-		return receiver.FillResult{Outcome: "wrong_site", Detail: "next_step_origin"}
+	defer s.gate.release(true)
+	r, info := vaultfill.Precheck(ctx, conn, m.cfg.FillEngine, req.Tab, req.Origins, req.Login)
+	m.mu.Lock()
+	if info.Began {
+		s.Dialog = nil
 	}
-	// Only the login went out, and no password step came on the same origin.
-	return receiver.FillResult{Outcome: "login_sent", Detail: "no_password_step"}
+	m.mu.Unlock()
+	return receiver.PrecheckResult{Outcome: string(r.Outcome), Detail: r.Detail, Rules: r.Rules}
+}
+
+// vaultSession is the person's running session id with the session alone for a Vault fill or pre-check: its gate
+// taken within wait (else busy, detail session_busy), and no hand-off open (the person acts in the live view, where
+// their clicks could move the focus while the values go in). The caller releases the gate.
+func (m *Manager) vaultSession(ctx context.Context, p store.Person, id string, wait time.Duration, busy string) (
+	*Session, *worker.Conn, receiver.FillResult, bool) {
+	m.mu.Lock()
+	s := m.sessions[p]
+	var conn *worker.Conn
+	if s != nil && s.State == StateRunning && s.ID == id {
+		conn = s.conn
+	}
+	m.mu.Unlock()
+	if conn == nil {
+		return nil, nil, receiver.FillResult{Outcome: wire.OutcomeTargetGone, Detail: "no_session"}, false
+	}
+	gctx, cancel := context.WithTimeout(ctx, max(0, wait))
+	defer cancel()
+	defer context.AfterFunc(s.end, cancel)()
+	if err := s.gate.acquire(gctx, true); err != nil {
+		return nil, nil, receiver.FillResult{Outcome: busy, Detail: "session_busy"}, false
+	}
+	if m.handedOver(s) {
+		s.gate.release(true)
+		return nil, nil, receiver.FillResult{Outcome: wire.OutcomeBackendUnavailable, Detail: "handoff_open"}, false
+	}
+	return s, conn, receiver.FillResult{}, true
 }
 
 // noteRestart tells browser_status and the tab that the worker restarted the browser, why, and how many tabs it

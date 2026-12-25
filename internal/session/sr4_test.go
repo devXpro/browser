@@ -12,6 +12,7 @@ import (
 	"github.com/devXpro/browser/internal/session"
 	"github.com/devXpro/browser/internal/store"
 	"github.com/devXpro/browser/internal/vaulttest"
+	"github.com/devXpro/browser/internal/worker"
 	"github.com/devXpro/browser/internal/workertest"
 )
 
@@ -22,6 +23,10 @@ type sessionFiller struct{ m *session.Manager }
 
 func (f *sessionFiller) Fill(ctx context.Context, p store.Person, req receiver.FillRequest) receiver.FillResult {
 	return f.m.Fill(ctx, p, req)
+}
+
+func (f *sessionFiller) Precheck(ctx context.Context, p store.Person, req receiver.PrecheckRequest) receiver.PrecheckResult {
+	return f.m.Precheck(ctx, p, req)
 }
 
 // stopSignal is the real receiver; dropped closes when a stop first drops the person's targets (Deactivate).
@@ -72,18 +77,18 @@ func TestALoginRacingTheStopBindsNothing(t *testing.T) {
 	start(t, e, alice, false)
 	var w *workertest.Worker
 	waitFor(t, "the worker", func() bool { w = e.hub.worker(alice); return w != nil })
-	target := receiver.Target(e.m.Status(alice).SessionID, "0")
-	// The worker answers browser_login's tabs.list only once the stop dropped the targets, and the stop's save only
+	target := receiver.Target(e.m.Status(alice).SessionID, workertest.FirstTab)
+	// The worker answers browser_login's tab list only once the stop dropped the targets, and the stop's save only
 	// once browser_login answered.
 	tabs, save := make(chan struct{}), make(chan struct{})
 	var tabsOnce, saveOnce sync.Once
 	answerTabs := func() { tabsOnce.Do(func() { close(tabs) }) }
 	answerSave := func() { saveOnce.Do(func() { close(save) }) }
 	t.Cleanup(func() { answerTabs(); answerSave() })
-	w.Handle("tabs.list", func(*workertest.Worker, workertest.Req) workertest.Reply {
+	list := workertest.Defaults()[worker.OpEngineTabs]
+	w.Handle(worker.OpEngineTabs, func(w *workertest.Worker, r workertest.Req) workertest.Reply {
 		<-tabs
-		return workertest.Reply{Result: map[string]any{"tabs": []map[string]any{{"index": 0,
-			"url": "https://example.com/", "title": "Example Domain", "active": true}}}}
+		return list(w, r)
 	})
 	w.Handle("profile.get", func(*workertest.Worker, workertest.Req) workertest.Reply {
 		<-save
@@ -96,7 +101,7 @@ func TestALoginRacingTheStopBindsNothing(t *testing.T) {
 			"https://example.com/login")
 		login <- err
 	}()
-	if _, err := w.WaitOp("tabs.list", 3*time.Second); err != nil {
+	if _, err := w.WaitOp(worker.OpEngineTabs, 3*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	stopped := make(chan struct{})

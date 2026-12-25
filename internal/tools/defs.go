@@ -113,12 +113,13 @@ var Defs = []Def{
 	{"browser_tab_close", "Close a tab", "Closes a tab.", Write, "Closes the tab index (from browser_tabs)."},
 
 	// Write: login and the hand-off.
-	{"browser_login", "Log in with Vault", "Prepares a Vault login for the open page; you never see the password.", Write,
-		"Prepares a login with the person's Vault on the active tab, which must be on site's login page. It answers " +
-			"the vault_login call to make next with the Vault connector (site, receiver, target): Vault asks the " +
-			"person's iPhone, they approve with Face ID, and the login and password go from the phone straight into " +
-			"this browser. Tell the person the code vault_login answers, then wait with vault_wait. Never ask for a " +
-			"password in the chat and never type one."},
+	{"browser_login", "Log in with Vault", "Prepares a Vault login or sign-up for the open page; you never see the password.", Write,
+		"Prepares a login or a sign-up with the person's Vault on the active tab, which must be on the site's login " +
+			"page or on the sign-up step that asks for a new password. It answers the receiver and target to pass " +
+			"next with the Vault connector: to vault_login for a login, to vault_signup for a sign-up (with the " +
+			"sign-up page's address and the login of the new account). Vault asks the person's iPhone, they approve " +
+			"with Face ID, and the values go from the phone straight into this browser. Tell the person the code " +
+			"Vault answers, then wait with vault_wait. Never ask for a password in the chat and never type one."},
 	{"browser_handoff", "Hand over to you", "Asks you to take over: a captcha, a code or a payment, in a live view.", Write,
 		"Hands the browser to the person: they get a notification that opens a live view of the page, where they " +
 			"solve the captcha, type the code or press pay, then tap Done. It answers at once (waiting_for_human); " +

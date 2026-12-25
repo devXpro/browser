@@ -9,17 +9,21 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/devXpro/family-hub/pkg/contract/confirm"
+	"github.com/devXpro/vault/fill"
 
 	"github.com/devXpro/browser/internal/origin"
+	"github.com/devXpro/browser/internal/store"
 	wire "github.com/devXpro/browser/internal/vaultwire"
 )
 
 // The pull loop (vault docs/PROTOCOL.md §9.4), one per paired person for as long as the module runs (browser or not):
 // poll with wait 25, act on the events in order, poll again. key_needed makes and publishes a short-lived key (once
-// per request and round) for a target a running browser's browser_login bound; envelope opens it with that key and
-// fills; cancel destroys a key; revoked ends the pairing.
+// per request and round) for a target a running browser's browser_login bound, a sign-up's only after a look at its
+// tab (the pre-check), whose refusal is reported instead; envelope opens it with that key and fills; cancel destroys a
+// key; revoked ends the pairing.
 
 func (m *Manager) pollLoop(ctx context.Context, r *person) {
 	defer func() {
@@ -183,13 +187,35 @@ func (m *Manager) keyNeeded(r *person, pr *Pairing, ev wire.Event) {
 	if ev.NotAfter <= now.Unix() || ev.NotAfter > now.Add(maxKeyAhead+clockSkew).Unix() {
 		return
 	}
+	switch ev.Mode {
+	case "":
+	case wire.ModeSignup:
+		if !signupEvent(ev) {
+			m.log.Warn("key_needed refused: a sign-up without one site or a login", "req", ev.Req)
+			return // vault times the request out (receiver_offline)
+		}
+	default:
+		m.log.Warn("key_needed refused: an unknown mode", "req", ev.Req)
+		return
+	}
 	m.mu.Lock()
-	if _, finished := r.done[ev.Req]; finished || r.filling[ev.Req] {
+	if _, finished := r.done[ev.Req]; finished || r.filling[ev.Req] || r.checks[ev.Req] {
 		m.mu.Unlock()
 		return
 	}
 	label, bound := m.boundLabel(r, ev.Target)
 	if !bound {
+		if ev.Mode == wire.ModeSignup {
+			// A sign-up may end in keying (vault PROTOCOL §8.6): the assistant is told to get the target again.
+			dr := m.refused(r, ev.Req, wire.OutcomeTargetGone, "unbound")
+			r.busy++
+			m.mu.Unlock()
+			m.group.Go(func() {
+				defer m.unbusy(r)
+				m.report(r, pr, ev.Req, dr)
+			})
+			return
+		}
 		// Not a login the person's own assistant prepared with browser_login in a browser that still runs: its fill
 		// would be refused (openAndFill), so the person is never asked on the phone for it. With no key, Vault ends
 		// the request as receiver_offline, whose words tell the assistant to check the browser and log in again.
@@ -203,20 +229,163 @@ func (m *Manager) keyNeeded(r *person, pr *Pairing, ev wire.Event) {
 		r.keys[ev.Req] = rounds
 	}
 	k := rounds[ev.Round]
+	if k == nil && ev.Mode == wire.ModeSignup {
+		// A sign-up's tab is looked at before any key exists for it (vault PROTOCOL §9.4): its key carries the form's
+		// rules, and a refusal ends the request before the phone rings. The pre-check keeps the lease, as a fill does.
+		r.checks[ev.Req] = true
+		r.busy++
+		m.mu.Unlock()
+		m.group.Go(func() {
+			defer m.unbusy(r)
+			m.precheck(r, pr, ev, label)
+		})
+		return
+	}
 	if k == nil {
-		priv, err := ecdh.P256().GenerateKey(rand.Reader)
-		if err != nil {
+		var err error
+		if k, err = newKey(ev.NotAfter, ev.Target, "", nil); err != nil {
 			m.mu.Unlock()
 			return
 		}
-		k = &shortKey{priv: priv, pub: priv.PublicKey().Bytes(), notAfter: ev.NotAfter}
 		rounds[ev.Round] = k
 	}
+	m.mu.Unlock()
+	m.publish(r, pr, ev, k, label)
+}
+
+// signupEvent reports whether a sign-up's key_needed names exactly one origin and a login of 1 to 256 bytes without
+// NUL or control characters (vault PROTOCOL §9.4).
+func signupEvent(ev wire.Event) bool {
+	origins, err := origin.Parse(ev.Site)
+	if err != nil || len(origins) != 1 || ev.Login == "" || len(ev.Login) > maxSignupLen ||
+		!utf8.ValidString(ev.Login) {
+		return false
+	}
+	for _, c := range ev.Login {
+		if c < 0x20 || c == 0x7f || c >= 0x80 && c < 0xa0 {
+			return false
+		}
+	}
+	return true
+}
+
+// newKey makes a short-lived key for target: a sign-up's with its mode and its form's rules.
+func newKey(notAfter int64, target, mode string, rules *wire.Rules) (*shortKey, error) {
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return &shortKey{priv: priv, pub: priv.PublicKey().Bytes(), notAfter: notAfter, mode: mode, rules: rules,
+		target: target}, nil
+}
+
+// refused ends a request this receiver will not take a key for (a sign-up's pre-check refused it, or its target is not
+// bound): its outcome is kept for the report and the status, its keys go. m.mu is held.
+func (m *Manager) refused(r *person, req, outcome, detail string) *doneReq {
+	dr := &doneReq{outcome: outcome, detail: detail, at: m.now()}
+	r.done[req] = dr
+	delete(r.keys, req)
+	r.recent = append(r.recent, Fill{Req: req, Outcome: outcome, At: m.now().UTC()})
+	if len(r.recent) > recentFills {
+		r.recent = r.recent[len(r.recent)-recentFills:]
+	}
+	return dr
+}
+
+// precheck runs a sign-up's pre-check on the bound tab (Filler.Precheck, at most precheckFor): a refusal is reported
+// and no key exists; a pass makes the key and publishes it with the mode and the form's rules.
+func (m *Manager) precheck(r *person, pr *Pairing, ev wire.Event, label string) {
+	outcome, detail, rules := m.runPrecheck(r.p, ev)
+	m.mu.Lock()
+	delete(r.checks, ev.Req)
+	if _, finished := r.done[ev.Req]; finished || r.filling[ev.Req] {
+		m.mu.Unlock()
+		return
+	}
+	if outcome != "" {
+		dr := m.refused(r, ev.Req, outcome, detail)
+		m.mu.Unlock()
+		m.log.Info("sign-up refused before the phone", "req", ev.Req, "outcome", outcome, "detail", detail)
+		m.report(r, pr, ev.Req, dr)
+		m.signal(r)
+		return
+	}
+	rounds := r.keys[ev.Req]
+	if rounds == nil {
+		rounds = map[int]*shortKey{}
+		r.keys[ev.Req] = rounds
+	}
+	k := rounds[ev.Round]
+	if k == nil {
+		var err error
+		if k, err = newKey(ev.NotAfter, ev.Target, wire.ModeSignup, &rules); err != nil {
+			m.mu.Unlock()
+			return
+		}
+		rounds[ev.Round] = k
+	}
+	m.mu.Unlock()
+	m.publish(r, pr, ev, k, label)
+}
+
+// precheckOutcomes are the outcomes vault takes from a sign-up's pre-check (PROTOCOL §8.6); any other refusal goes as
+// backend_unavailable with the outcome as its detail.
+var precheckOutcomes = []string{wire.OutcomeWrongSite, wire.OutcomeTargetGone, wire.OutcomeNoSignupForm,
+	wire.OutcomeLoginMismatch, wire.OutcomePasswordRules, wire.OutcomeBackendUnavailable}
+
+// runPrecheck asks the person's browser whether the target's tab holds a sign-up form a fill may take. It returns ""
+// and the form's rules when it does, else the outcome and detail to report.
+func (m *Manager) runPrecheck(p store.Person, ev wire.Event) (outcome, detail string, rules wire.Rules) {
+	session, tab, ok := ParseTarget(ev.Target)
+	if !ok {
+		return wire.OutcomeTargetGone, "target", wire.Rules{}
+	}
+	origins, err := origin.Parse(ev.Site)
+	if err != nil {
+		return wire.OutcomeWrongSite, "site", wire.Rules{}
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, precheckFor)
+	defer cancel()
+	res := m.cfg.Filler.Precheck(ctx, p, PrecheckRequest{Session: session, Tab: tab, Origins: origins, Login: ev.Login})
+	detail = res.Detail
+	if !wire.DetailCode.MatchString(detail) {
+		detail = ""
+	}
+	switch {
+	case res.Outcome == "":
+		return "", "", wireRules(res.Rules)
+	case slices.Contains(precheckOutcomes, res.Outcome):
+		return res.Outcome, detail, wire.Rules{}
+	case wire.DetailCode.MatchString(res.Outcome):
+		return wire.OutcomeBackendUnavailable, res.Outcome, wire.Rules{}
+	}
+	return wire.OutcomeBackendUnavailable, "", wire.Rules{}
+}
+
+// wireRules are the pre-check's rules as the key op carries them: lengths within 0..wire.MaxRuleLength, texts within
+// wire.MaxRuleText bytes of valid UTF-8, else left out.
+func wireRules(r fill.Rules) wire.Rules {
+	w := wire.Rules{MinLength: min(max(r.MinLength, 0), wire.MaxRuleLength),
+		MaxLength: min(max(r.MaxLength, 0), wire.MaxRuleLength), Pattern: r.Pattern, PasswordRules: r.PasswordRules}
+	if len(w.Pattern) > wire.MaxRuleText || !utf8.ValidString(w.Pattern) {
+		w.Pattern = ""
+	}
+	if len(w.PasswordRules) > wire.MaxRuleText || !utf8.ValidString(w.PasswordRules) {
+		w.PasswordRules = ""
+	}
+	return w
+}
+
+// publish signs and publishes a request's short-lived key (vault PROTOCOL §8.6), at most every republish: a sign-up's
+// with its mode and rules.
+func (m *Manager) publish(r *person, pr *Pairing, ev wire.Event, k *shortKey, label string) {
+	now := m.now()
+	m.mu.Lock()
 	if !k.published.IsZero() && now.Sub(k.published) < republish {
 		m.mu.Unlock()
 		return
 	}
-	pub, notAfter := k.pub, k.notAfter
+	pub, notAfter, mode, rules := k.pub, k.notAfter, k.mode, k.rules
 	m.mu.Unlock()
 	// A key is the round's for good (a second one for the round revokes the receiver, §8.9 rule 1): only the holder
 	// of a fresh lease that the volume still names publishes one, and nothing once the shutdown began.
@@ -236,7 +405,8 @@ func (m *Manager) keyNeeded(r *person, pr *Pairing, ev wire.Event) {
 	cctx, cancel := context.WithTimeout(urgent(m.ctx), keyFor) // vault waits 10 s for it: ahead of polls (SR1 M5)
 	defer cancel()
 	err = m.cli.call(cctx, idKey, wire.OpKey, wire.Key{Common: m.common(pr), Req: ev.Req, Round: ev.Round,
-		Kid: confirm.KID(pub), Pub: confirm.Encode(pub), NotAfter: notAfter, Sig: confirm.Encode(sig), Label: label}, nil)
+		Kid: confirm.KID(pub), Pub: confirm.Encode(pub), NotAfter: notAfter, Sig: confirm.Encode(sig), Label: label,
+		Mode: mode, Rules: rules}, nil)
 	if err != nil {
 		if isCode(err, wire.ErrRevoked) {
 			m.revoked(r)
@@ -248,7 +418,7 @@ func (m *Manager) keyNeeded(r *person, pr *Pairing, ev wire.Event) {
 	m.mu.Lock()
 	k.published = m.now()
 	m.mu.Unlock()
-	m.log.Info("key published", "req", ev.Req, "round", ev.Round, "kid", confirm.KID(pub))
+	m.log.Info("key published", "req", ev.Req, "round", ev.Round, "kid", confirm.KID(pub), "mode", mode)
 }
 
 func (m *Manager) cancel(r *person, req string, round int) {
@@ -348,19 +518,23 @@ type fillContext struct {
 	Alias  string `json:"alias,omitempty"`
 	Target string `json:"target"`
 	Exp    int64  `json:"exp"`
+	// Mode (v1.4) is wire.ModeSignup for a sign-up, absent for a login: the mode is taken only from here.
+	Mode string `json:"mode,omitempty"`
 }
 
 // openAndFill opens an envelope with the request's key and checks all of it (§9.5) before the values reach a fill:
-// the HPKE binding, the device signature and its pin, the context, the target and the values.
+// the HPKE binding, the device signature and its pin, the context (its mode and target the key's), the target and the
+// values.
 func (m *Manager) openAndFill(r *person, pr *Pairing, req, value string, rounds map[int]*shortKey) (string, string) {
 	kid, _, err := confirm.ParseEnvelope(value)
 	if err != nil {
 		return wire.OutcomeEnvelopeInvalid, "format"
 	}
 	var priv *ecdh.PrivateKey
+	mode, keyTarget := "", ""
 	for _, k := range rounds {
 		if confirm.KID(k.pub) == kid && k.notAfter > m.now().Unix() {
-			priv = k.priv
+			priv, mode, keyTarget = k.priv, k.mode, k.target
 		}
 	}
 	clear(rounds)
@@ -390,8 +564,16 @@ func (m *Manager) openAndFill(r *person, pr *Pairing, req, value string, rounds 
 	}
 	var c fillContext
 	if err := json.Unmarshal([]byte(env.Context), &c); err != nil || c.V != 1 || c.Req != req || c.Rcv != pr.Rcv ||
-		c.Exp <= m.now().Unix() {
+		c.Exp <= m.now().Unix() || c.Mode != "" && c.Mode != wire.ModeSignup {
 		return wire.OutcomeEnvelopeInvalid, "context"
+	}
+	if c.Mode != mode {
+		// A sign-up's envelope only for a key published after its tab passed the pre-check, a login's only for a
+		// login's key (SR-A M1: an honest login's key never opens an envelope marked sign-up).
+		return wire.OutcomeEnvelopeInvalid, "mode"
+	}
+	if c.Target != keyTarget {
+		return wire.OutcomeEnvelopeInvalid, "target" // the key was published for another target
 	}
 	session, tab, ok := ParseTarget(c.Target) // the target only from the signed context
 	if !ok {
@@ -417,7 +599,10 @@ func (m *Manager) openAndFill(r *person, pr *Pairing, req, value string, rounds 
 	if !okP || password == "" || strings.IndexByte(login, 0) >= 0 || strings.IndexByte(password, 0) >= 0 {
 		return wire.OutcomeEnvelopeInvalid, "values"
 	}
-	fr := FillRequest{Session: session, Tab: tab, Origins: origins, URL: origin.LoginURL(site),
+	if c.Mode == wire.ModeSignup && (login == "" || len(login) > maxSignupLen) {
+		return wire.OutcomeEnvelopeInvalid, "values" // a sign-up registers a login: never a password-only one
+	}
+	fr := FillRequest{Session: session, Tab: tab, Origins: origins, URL: origin.LoginURL(site), Mode: c.Mode,
 		Login: []byte(login), Password: []byte(password), Deadline: m.now().Add(FillGateWait + maxFill), Within: maxFill}
 	defer func() {
 		clear(fr.Login)
@@ -440,7 +625,8 @@ func ValidOutcome(o string) bool {
 	switch o {
 	case wire.OutcomeDone, wire.OutcomeNeedsCode, wire.OutcomeRejected, wire.OutcomeWrongSite, wire.OutcomeNoLoginForm,
 		wire.OutcomeTargetGone, wire.OutcomeBackendUnavailable, wire.OutcomeTimeout, wire.OutcomeEnvelopeInvalid,
-		wire.OutcomeNotAccepted, wire.OutcomeLoginRejected, wire.OutcomeLoginSent:
+		wire.OutcomeNotAccepted, wire.OutcomeLoginRejected, wire.OutcomeLoginSent, wire.OutcomeSignedUp,
+		wire.OutcomeSignupUnclear, wire.OutcomeNoSignupForm, wire.OutcomeLoginMismatch, wire.OutcomePasswordRules:
 		return true
 	}
 	return false

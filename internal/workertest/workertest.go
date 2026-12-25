@@ -1,6 +1,6 @@
 // Package workertest is a fake worker for main's tests: it dials main's /worker/connect as the worker container
 // does (design §2), sends ready, answers ops from a table, streams profiles, downloads, screenshots and live frames,
-// and records everything main sent. Only tests import it.
+// plays a site for vault's fill engine (Page), and records everything main sent. Only tests import it.
 package workertest
 
 import (
@@ -65,7 +65,9 @@ type Worker struct {
 	Profile []byte
 	// Downloads are the files downloads.get serves, by id.
 	Downloads map[string][]byte
-	done      chan struct{}
+	// Page is the browser the engine.* ops act on (engine.go).
+	Page *Page
+	done chan struct{}
 }
 
 // Dial connects to main as worker id with token, sends ready and serves until the connection ends.
@@ -86,7 +88,7 @@ func Dial(ctx context.Context, url, id, token string, handlers map[string]Handle
 	}
 	ws.SetReadLimit(32 << 20)
 	w := &Worker{ws: ws, handlers: map[string]Handler{}, waiting: map[uint32]*Req{},
-		Downloads: map[string][]byte{}, done: make(chan struct{})}
+		Downloads: map[string][]byte{}, Page: newPage(), done: make(chan struct{})}
 	for op, fn := range Defaults() {
 		w.handlers[op] = fn
 	}
@@ -270,7 +272,7 @@ func Defaults() map[string]Handler {
 		return Reply{Result: map[string]any{"url": "https://example.com/", "title": "Example Domain"}}
 	}
 	ok := func(*Worker, Req) Reply { return Reply{Result: map[string]any{}} }
-	return map[string]Handler{
+	h := map[string]Handler{
 		"profile.put": func(w *Worker, r Req) Reply {
 			w.mu.Lock()
 			w.Profile = append([]byte(nil), r.Data...)
@@ -290,8 +292,9 @@ func Defaults() map[string]Handler {
 		"site.clear":     ok,
 		"browser.launch": page,
 		"browser.close":  ok,
-		"page.navigate": func(_ *Worker, r Req) Reply {
+		"page.navigate": func(w *Worker, r Req) Reply {
 			u, _ := r.Args["url"].(string)
+			w.Page.Navigate(u)
 			return Reply{Result: map[string]any{"url": u, "title": "Page at " + u}}
 		},
 		"page.back":    page,
@@ -325,7 +328,6 @@ func Defaults() map[string]Handler {
 		"tabs.open":      page,
 		"tabs.select":    page,
 		"tabs.close":     ok,
-		"vault.fill":     func(*Worker, Req) Reply { return Reply{Result: map[string]any{"outcome": "done"}} },
 		"downloads.list": func(*Worker, Req) Reply { return Reply{Result: map[string]any{"downloads": []any{}}} },
 		"downloads.get": func(w *Worker, r Req) Reply {
 			id := fmt.Sprint(r.Args["id"]) // a string or a number, as main got it in the event
@@ -348,6 +350,11 @@ func Defaults() map[string]Handler {
 		"input.key":     ok,
 		"input.text":    ok,
 	}
+	for _, op := range []string{"engine.tabs", "engine.new_tab", "engine.close_tab", "engine.evaluate", "engine.reload",
+		"engine.snapshot", "engine.upload", "engine.begin", "engine.end", "engine.protect"} {
+		h[op] = func(w *Worker, r Req) Reply { return w.Page.engine(r) }
+	}
+	return h
 }
 
 // Data returns everything main streamed to the worker, joined, for leak checks.

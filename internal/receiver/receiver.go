@@ -2,8 +2,8 @@
 // (vault docs/PROTOCOL.md §8, §9). It speaks vault's receiver API on the hub's public sub-path with the hub's C2
 // formats (pkg/contract/confirm): pairing v2 (the person enters the receiver's code in Vault, one Face ID), a long
 // poll for as long as the module runs (so Vault and the tab both show the connection online, browser or not), a
-// short-lived key per login a running browser prepared, the envelope the phone sealed to it, the fill in the
-// person's own browser, and the report.
+// short-lived key per login or sign-up a running browser prepared (a sign-up's after a look at its tab), the envelope
+// the phone sealed to it, the fill in the person's own browser, and the report.
 //
 // A pairing is kept sealed in the person's state (store.State.Vault): the identity key, the capability, the pinned
 // phone and the receiver's instance id survive restarts and swaps, so a deploy asks nobody to pair again. The
@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/devXpro/family-hub/pkg/contract/confirm"
+	"github.com/devXpro/vault/fill"
 
 	"github.com/devXpro/browser/internal/store"
 	wire "github.com/devXpro/browser/internal/vaultwire"
@@ -105,6 +106,8 @@ const (
 	targetLife   = 30 * time.Minute
 	pairGrace    = 6 * time.Minute
 	maxFill      = 45 * time.Second
+	precheckFor  = 8 * time.Second // a sign-up's pre-check (vault PROTOCOL §9.4); vault waits 20 s for its key
+	maxSignupLen = 256             // bytes of a sign-up's login
 	busyWait     = 3 * time.Second
 	minLimited   = 2 * time.Second
 	maxLimited   = 30 * time.Second
@@ -184,19 +187,38 @@ const (
 	LeaseRetry = time.Second
 )
 
-// FillRequest is one login for a person's browser: the target's session and tab, the origins the login may be
-// filled on (from the opened bundle, never from vault's text), and the values. Login and Password belong to the
-// receiver, which overwrites them when Fill returns.
+// FillRequest is one login or sign-up for a person's browser: the target's session and tab, the origins the values
+// may be filled on (from the opened bundle, never from vault's text), the mode (from the phone-signed context) and
+// the values. Login and Password belong to the receiver, which overwrites them when Fill returns.
 type FillRequest struct {
 	Session  string
 	Tab      string
 	Origins  []string
-	URL      string // the record's login page, "" when it names none
+	URL      string // the record's login page, "" when it names none (a sign-up fills the target's own tab)
+	Mode     string // "" a login, wire.ModeSignup a sign-up
 	Login    []byte
 	Password []byte
 	Deadline time.Time // the fill's outer bound: its wait for the session (FillGateWait) and Within
 	// Within is how long the fill itself may take once it has the session (SR2 N-I7: its wait does not count).
 	Within time.Duration
+}
+
+// PrecheckRequest is a sign-up's look at the target's tab before the receiver publishes its key (vault
+// docs/PROTOCOL.md §8.6, §9.6 "Sign-up mode"): no value exists yet. Origins and Login are vault's texts (key_needed):
+// the fill checks the envelope's own again.
+type PrecheckRequest struct {
+	Session string
+	Tab     string
+	Origins []string
+	Login   string
+}
+
+// PrecheckResult is the pre-check's answer: Outcome "" when the tab may go on to the phone, with the sign-up form's
+// password rules; else the refusal to report. Never a value, a URL or page text but the rules.
+type PrecheckResult struct {
+	Outcome string
+	Detail  string
+	Rules   fill.Rules
 }
 
 // FillResult is a fill's outcome as vault takes it (vault docs/PROTOCOL.md §9.7): never a value, a URL or page text.
@@ -205,9 +227,10 @@ type FillResult struct {
 	Detail  string
 }
 
-// Filler fills a login in a person's browser: the session manager.
+// Filler fills a login or a sign-up in a person's browser, and looks at a sign-up's tab first: the session manager.
 type Filler interface {
 	Fill(ctx context.Context, p store.Person, req FillRequest) FillResult
+	Precheck(ctx context.Context, p store.Person, req PrecheckRequest) PrecheckResult
 }
 
 // Config is what the manager needs.
@@ -306,6 +329,7 @@ type person struct {
 	keys    map[string]map[int]*shortKey
 	done    map[string]*doneReq
 	filling map[string]bool
+	checks  map[string]bool // sign-ups whose pre-check runs
 	bound   map[string]boundTarget
 	recent  []Fill
 
@@ -325,6 +349,11 @@ type shortKey struct {
 	pub       []byte
 	notAfter  int64
 	published time.Time
+	// A sign-up's key goes out with its mode and the rules its pre-check read (vault PROTOCOL §8.6); a login's has
+	// neither. Its envelope must say the same mode and the target the key was published for (SR-A M1).
+	mode   string
+	rules  *wire.Rules
+	target string
 }
 
 type doneReq struct {
@@ -406,7 +435,8 @@ func (m *Manager) get(p store.Person) *person {
 	r := m.people[p]
 	if r == nil {
 		r = &person{p: p, inst: wire.Nonce(), keys: map[string]map[int]*shortKey{}, done: map[string]*doneReq{},
-			filling: map[string]bool{}, bound: map[string]boundTarget{}, wake: make(chan struct{}, 1),
+			filling: map[string]bool{}, checks: map[string]bool{}, bound: map[string]boundTarget{},
+			wake: make(chan struct{}, 1),
 			kick: make(chan struct{}, 1), held: make(chan struct{}, 1)}
 		m.people[p] = r
 	}

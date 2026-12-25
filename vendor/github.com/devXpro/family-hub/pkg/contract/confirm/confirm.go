@@ -52,6 +52,7 @@ const (
 	LabelBundleSig   = "fh-dsealed-sig/v1"      // BundleStatement
 	LabelRequest     = "fh-confirm/v1"          // RequestHash
 	LabelDecision    = "fh-confirm-decision/v1" // Decision.Statement
+	LabelDecisionV2  = "fh-confirm-decision/v2" // Decision.Statement of an item with a mint
 	LabelEnvelope    = "fh-envelope/v1"         // EnvelopeInfo
 	LabelEnvelopeSig = "fh-envelope-sig/v1"     // Envelope.Statement
 )

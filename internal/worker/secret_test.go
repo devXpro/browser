@@ -9,7 +9,7 @@ import (
 func TestSecretFrameIsJSON(t *testing.T) {
 	values := [][]byte{[]byte("pass-MARKER"), []byte(`q"uo\te` + "\n\t\x01"), []byte("Żółw 日本 🔑"), {0xff, 'a', 0xc3}}
 	for _, v := range values {
-		frame := secretFrame(7, OpVaultFill, []Field{{Name: "origin", Value: []byte("https://bank.example")},
+		frame := secretFrame(7, OpEngineProtect, []Field{{Name: "origin", Value: []byte("https://bank.example")},
 			{Name: "password", Value: v}})
 		var got struct {
 			ID   uint32            `json:"id"`
@@ -23,7 +23,7 @@ func TestSecretFrameIsJSON(t *testing.T) {
 		if v[0] == 0xff {
 			want = "�a�"
 		}
-		if got.ID != 7 || got.Op != OpVaultFill || got.Args["origin"] != "https://bank.example" ||
+		if got.ID != 7 || got.Op != OpEngineProtect || got.Args["origin"] != "https://bank.example" ||
 			got.Args["password"] != want {
 			t.Fatalf("%q: %+v", v, got)
 		}

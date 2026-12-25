@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/devXpro/browser/internal/origin"
 	"github.com/devXpro/browser/internal/receiver"
 	"github.com/devXpro/browser/internal/store"
+	"github.com/devXpro/browser/internal/vaultfill"
 	"github.com/devXpro/browser/internal/worker"
 )
 
@@ -114,8 +114,9 @@ var (
 	ErrVaultStarting = errors.New("session: the browser's Vault connection is starting")
 )
 
-// Login prepares a Vault login into the active tab of the person's browser, which must be on site's origin: it binds
-// the target for 30 minutes and gives the arguments of the vault_login call the assistant makes next.
+// Login prepares a Vault login or sign-up into the active tab of the person's browser, which must be on site's origin:
+// it binds the target, the tab by its id (stable for the tab's life), for 30 minutes and gives the arguments of the
+// vault_login or vault_signup call the assistant makes next.
 func (m *Manager) Login(ctx context.Context, c Caller, site string) (LoginPrep, error) {
 	o, err := origin.One(site)
 	if err != nil {
@@ -137,18 +138,21 @@ func (m *Manager) Login(ctx context.Context, c Caller, site string) (LoginPrep, 
 	if !ok {
 		return LoginPrep{}, ErrNotPaired
 	}
-	raw, err := conn.Call(ctx, worker.OpTabsList, map[string]any{}, 0)
+	tabs, err := vaultfill.Tabs(ctx, conn)
 	if err != nil {
 		return LoginPrep{}, err
 	}
-	tab, ok := activeTab(parseTabs(raw))
-	if !ok {
+	i := slices.IndexFunc(tabs, func(t vaultfill.Tab) bool { return t.Active })
+	if i < 0 {
 		return LoginPrep{}, ErrNoTab
 	}
-	if origin.Of(tab.URL) != o {
+	if origin.Of(tabs[i].URL) != o {
 		return LoginPrep{}, ErrWrongPage
 	}
-	target := receiver.Target(s.ID, strconv.Itoa(tab.Index))
+	target := receiver.Target(s.ID, tabs[i].ID)
+	if _, _, ok := receiver.ParseTarget(target); !ok {
+		return LoginPrep{}, ErrNoTab
+	}
 	// Vault shows it as the request's agent («Агент: Браузер, по просьбе Claude»), in the language the person reads
 	// the tab in.
 	lang := m.lang(c.P)

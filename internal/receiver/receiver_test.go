@@ -33,7 +33,7 @@ const (
 
 var alice = store.Person{Acc: "acc_one", ID: "per_alice"}
 
-// filler records fills; it copies nothing but the origins and a hash of the values.
+// filler records fills and pre-checks; it copies nothing but the origins and a hash of the values.
 type filler struct {
 	mu      sync.Mutex
 	fills   []receiver.FillRequest
@@ -41,6 +41,15 @@ type filler struct {
 	result  receiver.FillResult
 	gate    chan struct{} // when set, a fill waits for it to close
 	inFill  bool
+	checks  []receiver.PrecheckRequest
+	check   receiver.PrecheckResult // the pre-check's answer
+}
+
+func (f *filler) Precheck(_ context.Context, _ store.Person, req receiver.PrecheckRequest) receiver.PrecheckResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks = append(f.checks, req)
+	return f.check
 }
 
 func (f *filler) Fill(_ context.Context, _ store.Person, req receiver.FillRequest) receiver.FillResult {

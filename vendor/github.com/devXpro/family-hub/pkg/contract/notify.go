@@ -67,6 +67,9 @@ type OutboxItem struct {
 	// URL is https only (alerts only): a tap on the notification opens it. Without one, a tap opens the module's tab
 	// when the module has one, else the app.
 	URL string `json:"url,omitempty"`
+	// Live names a live session of the module for the same person (alerts only, never with URL; live.go): a tap opens
+	// its viewer. The hub checks the id's form; the viewer checks the session when it opens.
+	Live *LiveRef `json:"live,omitempty"`
 	// Urgent asks for a time-sensitive alert, which breaks through Focus (alerts only).
 	Urgent bool `json:"urgent,omitempty"`
 	// RingFor is how long a call rings, ItemRingMin..ItemRingMax seconds; 0 means ItemRingDefault (calls only).
@@ -94,6 +97,9 @@ type OutboxItem struct {
 	// Trust is optional: a receiver's identity key for the phone to pin, with no values (a pairing, ConfirmTrust). It
 	// needs RequiresDevice and no Bundle.
 	Trust *ConfirmTrust `json:"trust,omitempty"`
+	// Mint is optional: values for the phone to create and seal as a new bundle (ConfirmMint). It needs
+	// RequiresDevice, no Bundle and no Trust.
+	Mint *ConfirmMint `json:"mint,omitempty"`
 }
 
 // Outbox is the answer of GET /hub/v1/outbox: the items the hub has not acknowledged yet, oldest first, at most

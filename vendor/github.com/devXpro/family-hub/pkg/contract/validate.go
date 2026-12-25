@@ -61,10 +61,13 @@ func Validate(m Manifest) []Problem {
 	if m.Contract != Version {
 		ps.add("contract", "contract", "must be %d, got %d", Version, m.Contract)
 	}
-	if !reID.MatchString(m.ID) {
+	switch {
+	case !reID.MatchString(m.ID):
 		ps.add("id", "id", "must match %s", reID)
-	} else if strings.HasSuffix(m.ID, "-db") {
+	case strings.HasSuffix(m.ID, "-db"):
 		ps.add("id", "id", "must not end in -db: that suffix is reserved for the database network of a module")
+	case m.ID == BundleID:
+		ps.add("id", "id", "must not be %q: that id is the hub's bundle, the one connector for every module", BundleID)
 	}
 	if n := utf8.RuneCountInString(m.Name); strings.TrimSpace(m.Name) == "" || n > 40 {
 		ps.add("name", "name", "must have 1-40 characters")
@@ -75,6 +78,7 @@ func Validate(m Manifest) []Problem {
 	validateHTTP(&ps, m.HTTP)
 	validateAPI(&ps, m)
 	validateTools(&ps, m.Tools)
+	validateBundle(&ps, m)
 	for _, name := range slices.Sorted(maps.Keys(m.Processes)) {
 		p, field := m.Processes[name], "processes."+name
 		if !reProcess.MatchString(name) {
@@ -94,12 +98,16 @@ func Validate(m Manifest) []Problem {
 			ps.add("egress", fmt.Sprintf("egress[%d]", i), "%q is not a host name or *.host name", h)
 		}
 	}
+	validateTunnel(&ps, m.Tunnel)
 	validateSetup(&ps, m)
 	validateSecrets(&ps, m.Secrets)
 	validateLimits(&ps, m.Limits)
 	validateNotify(&ps, m.Notify)
 	validateTab(&ps, m.Tab)
 	validateForms(&ps, m)
+	validateExports(&ps, m)
+	validateWorkers(&ps, m)
+	validateWorkersRequests(&ps, m)
 	return ps.list
 }
 
@@ -182,6 +190,20 @@ func validateTools(ps *problems, tools []Tool) {
 		seen[t.Name] = true
 		if t.Access != AccessRead && t.Access != AccessWrite {
 			ps.add("tool.access", field+".access", "must be %q or %q", AccessRead, AccessWrite)
+		}
+	}
+}
+
+// validateBundle checks that every tool's name in the hub's bundle (BundleName) fits MCP's limit.
+func validateBundle(ps *problems, m Manifest) {
+	for i, t := range m.Tools {
+		if !reTool.MatchString(t.Name) {
+			continue // tool.name says so
+		}
+		if n := m.BundleName(t.Name); len(n) > MaxToolNameBytes {
+			ps.add("tool.bundle_name", fmt.Sprintf("tools[%d].name", i),
+				"is %q in the hub's bundle, %d characters; at most %d fit (shorten the name)",
+				n, len(n), MaxToolNameBytes)
 		}
 	}
 }
@@ -375,6 +397,84 @@ func validEgressHost(h string) bool {
 	// A numeric last label means an IP address, which is not a host name.
 	_, err := strconv.Atoi(labels[len(labels)-1])
 	return err != nil
+}
+
+// validateExports checks the manifest's exports: only with a tab and forms, 1..MaxExports of them, ids like form ids,
+// kind ExportPassword, 1..ExportMaxForms distinct forms of the manifest, and in each of them the url a text field, the
+// username (when given) a text field or one sealed to the device, the password a field sealed to the device.
+func validateExports(ps *problems, m Manifest) {
+	if m.Exports == nil {
+		return
+	}
+	switch {
+	case len(m.Exports) == 0:
+		ps.add("exports", "exports", "must not be empty: declare an export, or leave the field out")
+	case len(m.Exports) > MaxExports:
+		ps.add("exports", "exports", "must have at most %d exports, got %d", MaxExports, len(m.Exports))
+	}
+	if m.Tab == nil || len(m.Forms) == 0 {
+		ps.add("exports", "exports", "needs tab and forms: an action of the module's tab exports bundles of its forms")
+	}
+	for _, id := range slices.Sorted(maps.Keys(m.Exports)) {
+		e, field := m.Exports[id], "exports."+id
+		if !reKey.MatchString(id) {
+			ps.add("export.id", field, "the id must match %s", reKey)
+		}
+		if e.Kind != ExportPassword {
+			ps.add("export.kind", field+".kind", "must be %q", ExportPassword)
+		}
+		if len(e.Forms) < 1 || len(e.Forms) > ExportMaxForms {
+			ps.add("export.forms", field+".forms", "must name 1-%d forms, got %d", ExportMaxForms, len(e.Forms))
+		}
+		seen := make(map[string]bool, len(e.Forms))
+		for i, name := range e.Forms {
+			fpath := fmt.Sprintf("%s.forms[%d]", field, i)
+			form, ok := m.Forms[name]
+			switch {
+			case seen[name]:
+				ps.add("export.forms", fpath, "%q appears more than once", name)
+				continue
+			case !ok:
+				ps.add("export.forms", fpath, "%q is not a form of the manifest", name)
+				continue
+			}
+			seen[name] = true
+			validateExportFields(ps, field, name, e, form)
+		}
+	}
+}
+
+// validateExportFields checks the fields an export maps in one of its forms.
+func validateExportFields(ps *problems, field, name string, e Export, form Form) {
+	types := make(map[string]SetupField, len(form.Fields))
+	for _, f := range form.Fields {
+		types[f.Key] = f
+	}
+	device := func(key string) bool {
+		f, ok := types[key]
+		return ok && f.Type == FieldSealed && f.Seal == SealDevice
+	}
+	text := func(key string) bool {
+		f, ok := types[key]
+		return ok && f.Type == FieldText
+	}
+	if !text(e.URL) {
+		ps.add("export.field", field+".url", "must be a %q field of form %q", FieldText, name)
+	}
+	if e.Username != "" && !text(e.Username) && !device(e.Username) {
+		ps.add("export.field", field+".username", "must be a %q field, or one sealed to the device, of form %q",
+			FieldText, name)
+	}
+	if !device(e.Password) {
+		ps.add("export.field", field+".password", "must be a field of form %q sealed to the device", name)
+	}
+}
+
+// validateTunnel checks the optional tunnel section: once declared, it says what the kill switch defaults to.
+func validateTunnel(ps *problems, t *Tunnel) {
+	if t != nil && t.KillSwitch == nil {
+		ps.add("tunnel.kill_switch", "tunnel.kill_switch", "must be true or false when tunnel is declared")
+	}
 }
 
 type problems struct{ list []Problem }

@@ -73,6 +73,10 @@ func (f *filler) Fill(ctx context.Context, p store.Person, req receiver.FillRequ
 	return f.m.Fill(ctx, p, req)
 }
 
+func (f *filler) Precheck(ctx context.Context, p store.Person, req receiver.PrecheckRequest) receiver.PrecheckResult {
+	return f.m.Precheck(ctx, p, req)
+}
+
 func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

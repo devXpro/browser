@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/devXpro/family-hub/pkg/contract"
+	"github.com/devXpro/vault/fill"
 
 	"github.com/devXpro/browser/internal/hubapi"
 	"github.com/devXpro/browser/internal/i18n"
@@ -157,6 +158,9 @@ type Config struct {
 	ReconcileEvery time.Duration
 	StrayAge       time.Duration
 	DeleteRetry    time.Duration
+	// FillEngine is vault's fill engine the Vault fills run (fill.New's, with the protocol's timings, when nil; tests
+	// shorten them).
+	FillEngine *fill.Engine
 }
 
 // Session is one person's browser.
@@ -207,6 +211,9 @@ type Session struct {
 	liveEpoch int
 	held      time.Duration // how long it was held in all (holdFor)
 	gate      opGate        // page ops and Vault fills in turn (SR2 H1)
+	// vaultFill: a Vault fill holds the session (Fill): the worker's page events are not used meanwhile, since their
+	// URLs and titles may hold a value until the fill hands its values to the worker's guards.
+	vaultFill bool
 	stopOnce  sync.Once
 	stopped   chan struct{}
 	err       string
@@ -335,6 +342,9 @@ func New(cfg Config) *Manager {
 	}
 	if cfg.LoopEvery <= 0 {
 		cfg.LoopEvery = loopEvery
+	}
+	if cfg.FillEngine == nil {
+		cfg.FillEngine = fill.New(cfg.Log)
 	}
 	ctx, end := context.WithCancel(context.Background())
 	return &Manager{cfg: cfg, log: cfg.Log, ctx: ctx, end: end, sessions: map[store.Person]*Session{},

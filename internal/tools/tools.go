@@ -156,7 +156,7 @@ func (s *Service) words(tool string, a *answer, err error) (string, string) {
 	case errors.Is(err, session.ErrReconnecting):
 		return "reconnecting", "The browser's link dropped for a moment and is coming back. Try again in a few seconds."
 	case errors.Is(err, session.ErrFilling):
-		return "vault_filling", "A Vault login is being filled in on this page right now. Try again when " +
+		return "vault_filling", "A Vault login or sign-up is being filled in on this page right now. Try again when " +
 			"vault_wait has its outcome."
 	case errors.Is(err, session.ErrHoldLimit):
 		return "hold_limit", "Your browser was held for 2 hours in all, the most a session may be: it now stops " +

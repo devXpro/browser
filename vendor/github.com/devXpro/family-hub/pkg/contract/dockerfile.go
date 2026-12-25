@@ -38,7 +38,8 @@ type instruction struct {
 // ValidateDockerfile checks a module's Dockerfile statically against the contract for manifest m: the only
 // allowed "# syntax=" directive, a numeric non-zero USER in the final stage, EXPOSE of http.port in the final
 // stage, and no RUN flags the deployer refuses (secret or ssh mounts, host network, insecure security mode,
-// devices, and variables where the value must be literal), and remote ADD sources. The deployer checks the same rules again on the
+// devices, and variables where the value must be literal), remote ADD sources and no FROM through a variable. The
+// deployer checks the same rules again on the
 // Dockerfile it builds (internal/deployer/build) and then the built image, so this is the early, readable part of
 // the checks; keep the two in step.
 func ValidateDockerfile(data []byte, m Manifest) []Problem {
@@ -56,6 +57,12 @@ func ValidateDockerfile(data []byte, m Manifest) []Problem {
 	for i, in := range instrs {
 		if in.cmd == "FROM" {
 			final = i
+			// The deployer reads every base image's ONBUILD triggers before it builds, so it must know the image:
+			// a FROM through a variable (ARG E=a, FROM ${E}) is refused there (build.base), and here in the same words.
+			if words := strings.Fields(in.rest); len(words) > 0 && strings.Contains(words[0], "$") {
+				ps.add("dockerfile.base", fmt.Sprintf("Dockerfile:%d", in.line), "FROM names its image through a "+
+					"variable; name it literally, so the deployer can check it for ONBUILD triggers")
+			}
 		}
 		if in.cmd == "ADD" {
 			for _, msg := range addProblems(in) {

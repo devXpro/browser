@@ -26,7 +26,7 @@ import (
 	wire "github.com/devXpro/browser/internal/vaultwire"
 )
 
-// Key is a short-lived key the receiver published.
+// Key is a short-lived key the receiver published, with a sign-up's mode and form rules.
 type Key struct {
 	Rcv      string
 	Req      string
@@ -34,6 +34,8 @@ type Key struct {
 	Pub      []byte
 	NotAfter int64
 	Label    string
+	Mode     string
+	Rules    *wire.Rules
 }
 
 // Report is an outcome the receiver reported.
@@ -180,13 +182,33 @@ func (v *Vault) KeyNeeded(rcv, req, target string, round int) {
 	v.notify()
 }
 
-// Login is what the phone seals: the record's site, login and password, and the context vault wrote.
+// Queue queues any event for receiver rcv, as vault would send it.
+func (v *Vault) Queue(rcv string, ev wire.Event) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.events[rcv] = append(v.events[rcv], ev)
+	v.notify()
+}
+
+// KeyNeededSignup queues a sign-up's key_needed (v1.4) for receiver rcv: request req on target, round 2, with the
+// site's origin and the new account's login.
+func (v *Vault) KeyNeededSignup(rcv, req, target, site, login string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.events[rcv] = append(v.events[rcv], wire.Event{Type: wire.EventKeyNeeded, Req: req, Round: 2,
+		NotAfter: time.Now().Add(5 * time.Minute).Unix(), Target: target, Mode: wire.ModeSignup, Site: site, Login: login})
+	v.notify()
+}
+
+// Login is what the phone seals: the record's site, login and password, and the context vault wrote (Mode: a
+// sign-up's, wire.ModeSignup).
 type Login struct {
 	Site     string
 	Login    string
 	Password string
 	Target   string
 	Alias    string
+	Mode     string
 	// Signer overrides the phone's key (an envelope from another phone).
 	Signer *ecdsa.PrivateKey
 	// Context overrides the context.
@@ -197,8 +219,12 @@ type Login struct {
 func (v *Vault) Envelope(key Key, l Login) error {
 	ctxJSON := l.Context
 	if ctxJSON == "" {
-		c, _ := json.Marshal(map[string]any{"v": 1, "req": key.Req, "rcv": key.Rcv, "alias": l.Alias,
-			"target": l.Target, "exp": time.Now().Add(3 * time.Minute).Unix()})
+		ctx := map[string]any{"v": 1, "req": key.Req, "rcv": key.Rcv, "alias": l.Alias, "target": l.Target,
+			"exp": time.Now().Add(3 * time.Minute).Unix()}
+		if l.Mode != "" {
+			ctx["mode"] = l.Mode
+		}
+		c, _ := json.Marshal(ctx)
 		ctxJSON = string(c)
 	}
 	values := map[string]string{"password": l.Password}
@@ -434,13 +460,22 @@ func (v *Vault) authed(w http.ResponseWriter, r *http.Request, op string, body w
 		}
 		v.events[rc.id] = evs
 		v.mu.Unlock()
-		v.Keys <- Key{Rcv: rc.id, Req: k.Req, Round: k.Round, Pub: pub, NotAfter: k.NotAfter, Label: k.Label}
+		v.Keys <- Key{Rcv: rc.id, Req: k.Req, Round: k.Round, Pub: pub, NotAfter: k.NotAfter, Label: k.Label,
+			Mode: k.Mode, Rules: k.Rules}
 		writeJSON(w, http.StatusOK, map[string]any{})
 	case wire.OpReport:
 		var rep wire.Report
 		_ = json.Unmarshal(raw, &rep)
 		v.mu.Lock()
 		delete(v.sticky[rc.id], rep.Req)
+		// A report ends the request, a sign-up's in keying too (v1.4): its key_needed goes.
+		evs := v.events[rc.id][:0]
+		for _, e := range v.events[rc.id] {
+			if e.Req != rep.Req {
+				evs = append(evs, e)
+			}
+		}
+		v.events[rc.id] = evs
 		v.mu.Unlock()
 		v.Reports <- Report{Rcv: rc.id, Req: rep.Req, Outcome: rep.Outcome, Detail: rep.Detail}
 		writeJSON(w, http.StatusOK, map[string]any{})

@@ -10,6 +10,10 @@ package contract
 // again, with the module's Context, to a receiver's short-lived key (only the receiver opens that envelope), or shows
 // them on its own screen for a few seconds and returns nothing.
 //
+// A confirmation may instead ask the phone to create a bundle (ConfirmMint): after the approval the phone generates
+// some values itself, seals them as a new bundle of a module form, returns that bundle in the result and, with a
+// receiver, seals the same values in an envelope.
+//
 // This file holds the wire types and names only; package confirm has the formats, the checks and the crypto.
 
 // NotifyConfirm is the kind of a confirmation: a value of Manifest.Notify and OutboxItem.Kind. A confirmation is
@@ -159,6 +163,80 @@ type ConfirmTrust struct {
 // approve a confirmation with Trust.
 const ConfirmFeatureTrust = "trust"
 
+// ConfirmFeatureMint is the feature a phone lists in its device registration ("confirm_features") when it can approve
+// a confirmation with Mint. Only phones that registered it get such a confirmation.
+const ConfirmFeatureMint = "mint"
+
+// ReasonRules (with ResultFailed): the phone cannot make a value under the item's generate rules (the floor, min, max
+// or pattern), or the mint breaks the phone's own checks. Nothing was made or sent.
+const ReasonRules = "rules"
+
+// ConfirmMint asks the phone to create a bundle of Form instead of opening one: after the approval the phone makes
+// every Generate value itself, seals them with Values and Bound bound in as a new bundle of Form, exactly as if the
+// person had submitted that form on it, returns the bundle in the result (ConfirmAnswer.Bundle) and, with a Receiver,
+// seals the same values in an envelope as for a ConfirmBundle. It needs RequiresDevice, no Bundle and no Trust. Every
+// string is hashed into the request exactly as written (confirm.RequestHash). Nothing in it is specific to a module.
+type ConfirmMint struct {
+	// Form is a manifest form with a field sealed to the device; the new bundle is a bundle of that form.
+	Form string `json:"form"`
+	// Values are given values of fields of Form sealed to the device, key -> 1..ConfirmMaxMintValue bytes of clean
+	// text, at most ConfirmMaxMintValues entries. Never a password (a field whose autocomplete is current-password or
+	// new-password): a password is only ever generated. The phone shows each in full.
+	Values map[string]string `json:"values,omitempty"`
+	// Generate are the fields of Form sealed to the device that the phone makes, key -> how, 1..ConfirmMaxGenerate
+	// entries. The phone never shows a generated value.
+	Generate map[string]GenerateRule `json:"generate"`
+	// Bound are text fields of Form bound into the bundle, key -> 1..ConfirmMaxMintValue bytes of clean text, at most
+	// ConfirmMaxMintBound entries.
+	Bound map[string]string `json:"bound,omitempty"`
+	// Receiver and Context are as ConfirmBundle's: the receiver gets the values in an envelope.
+	Receiver *ConfirmReceiver `json:"receiver,omitempty"`
+	Context  string           `json:"context,omitempty"`
+}
+
+// GenerateRule is how the phone makes one value (confirm.Generate): Length characters of the alphabet Symbols names,
+// within the site's Min and Max, with no run of one character longer than MaxConsecutive, matching Pattern. The phone
+// never makes fewer than GenerateFloor characters unless Max is lower, and never fewer than GenerateMinLength.
+type GenerateRule struct {
+	// Length is the length asked for, GenerateMinLength..GenerateMaxLength.
+	Length int `json:"length"`
+	// Symbols is SymbolsNone, SymbolsBasic or SymbolsExtended.
+	Symbols string `json:"symbols"`
+	// Min is 0, or 1..GenerateMaxLength: the site's least length.
+	Min int `json:"min,omitempty"`
+	// Max is 0 (none), or GenerateMinLength..GenerateMaxLength: the site's greatest length; at least Min.
+	Max int `json:"max,omitempty"`
+	// MaxConsecutive is 0 (none), or 1..9: the longest run of one character the site takes.
+	MaxConsecutive int `json:"max_consecutive,omitempty"`
+	// Pattern is "", or the site's HTML pattern attribute, at most GenerateMaxPattern bytes of printable ASCII. The
+	// phone keeps only candidates that match it whole; it never builds a value from it.
+	Pattern string `json:"pattern,omitempty"`
+}
+
+// The alphabets of GenerateRule.Symbols (confirm.Generate).
+const (
+	// SymbolsNone: lower and upper case letters and digits.
+	SymbolsNone = "none"
+	// SymbolsBasic: as SymbolsNone, with a dash after every six characters ("abcdef-GHijkl-mn0pqr").
+	SymbolsBasic = "basic"
+	// SymbolsExtended: letters, digits and the symbols !#$%&*+-=?@^_.
+	SymbolsExtended = "extended"
+)
+
+// Limits of a mint.
+const (
+	ConfirmMaxMintValues = 8    // ConfirmMint.Values entries
+	ConfirmMaxMintBound  = 8    // ConfirmMint.Bound entries
+	ConfirmMaxMintValue  = 512  // bytes of each ConfirmMint.Values and Bound value
+	ConfirmMaxGenerate   = 2    // ConfirmMint.Generate entries (at least 1)
+	GenerateMinLength    = 8    // GenerateRule.Length at least, and the least Max
+	GenerateMaxLength    = 64   // GenerateRule.Length, Min and Max at most
+	GenerateMaxPattern   = 512  // bytes of GenerateRule.Pattern
+	GenerateFloor        = 12   // the phone's least length, unless Max is lower
+	GenerateMaxConsec    = 9    // GenerateRule.MaxConsecutive at most
+	GenerateMaxTries     = 1000 // candidates the phone draws before it gives up (ReasonRules)
+)
+
 // ConfirmAnswer is the decision of a confirmation in its result (NotifyResult.Confirm): with ResultApproved,
 // ResultDenied, and a ResultFailed the phone reported. confirm.VerifyAnswer checks a device's signature.
 type ConfirmAnswer struct {
@@ -176,7 +254,11 @@ type ConfirmAnswer struct {
 	Request string `json:"request,omitempty"`
 	// Sig is the signature, r||s in base64url without padding, over confirm.Decision.Statement.
 	Sig string `json:"sig,omitempty"`
-	// Envelope is the envelope ("fhenv.v1.<kid>.<ciphertext>"), only with ResultApproved and a bundle with a
+	// Envelope is the envelope ("fhenv.v1.<kid>.<ciphertext>"), only with ResultApproved and a bundle or a mint with a
 	// Receiver. Hand it to the receiver; the module cannot open it.
 	Envelope string `json:"envelope,omitempty"`
+	// Bundle is the bundle the phone made ("dsealed.v2.…"), only with ResultApproved of an item with Mint: sealed to
+	// the approving phone's own key, exactly as a submission of ConfirmMint.Form. Store it as a form's bundle; the
+	// signed decision covers it (confirm.Decision).
+	Bundle string `json:"bundle,omitempty"`
 }

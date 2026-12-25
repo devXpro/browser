@@ -132,7 +132,7 @@ tools:
     access: write
   - name: browser_login
     title: Log in with Vault
-    description: "Prepares a Vault login for the open page; you never see the password."
+    description: "Prepares a Vault login or sign-up for the open page; you never see the password."
     access: write
   - name: browser_handoff
     title: Hand over to you
