@@ -8,11 +8,14 @@
   // It runs in the page's main world: a login in a tab vaultd opened itself (no agent script ever ran in it), a sign-up
   // in the agent's own tab (below; docs/THREATS.md 4.20). The builtins it
   // needs are taken here, before the values exist, judged by the toString of a fresh about:blank frame (the pristine
-  // realm). Those on the value path are refused when a script of the page replaced them with non-native code; the
-  // others are then taken from the pristine realm. A page script that ran first could still hide a replacement from
-  // that check (docs/THREATS.md 4.2).
+  // realm). One a script of the page replaced (with its own code, a Proxy, a bound function) is taken from the
+  // pristine realm instead, the value path's too (v1.4, EF1), so that the fill never calls page code with a value;
+  // without a pristine realm such a replacement refuses the fill. A page script that ran first could still fake the
+  // realm (docs/THREATS.md 4.2).
   // They are called through the Reflect.apply taken here, never through a method looked up later, so a replacement
   // made after this point (Function.prototype.call, TextDecoder.prototype.decode, the value setter) is never used.
+  // The page's global Promise and its then are never used (v1.4, EF1b): the awaits run on this function realm's own
+  // promises (below), so a page that replaced them (zone.js, which Angular loads) is filled like any other.
   //
   // The round type is decided here: "armed_password" when a fillable password field is visible (the round fills the
   // password, and the login too in round 1 or when the login field is empty), "armed" for a login-only round, which
@@ -150,8 +153,9 @@
     }
   };
   // ---- END shared field rule ----
-  // The sign-up mode's word lists (js/words.json), compiled as the shared ones.
-  ['signup', 'signupPath', 'signupStop', 'currentPassword', 'changePassword', 'mailField', 'userField'].forEach((k) => {
+  // The sign-up rule's word lists (js/words.json), compiled as the shared ones.
+  ['signup', 'signupPath', 'signupStop', 'currentPassword', 'changePassword', 'mailField', 'userField',
+    'forgotPassword'].forEach((k) => {
     const src = CFG.w && typeof CFG.w[k] === 'string' ? CFG.w[k] : '(?!)';
     RX[k] = new RegExp(src, 'iu');
   });
@@ -207,22 +211,22 @@
   // The pristine realm (docs/THREATS.md "Page builtins"): a hidden about:blank frame made here, in this task, so that
   // no page script runs between its creation and the reads below. Its Function.prototype.toString judges every builtin:
   // the page's own one may be a wrapper that prints other wrappers as native code (an error-monitoring SDK does).
-  // The frame counts only when it is a real, fresh child of win: the creating builtins of the page are native by its
-  // judge, it is win's indexed child (an index of a WindowProxy cannot be redefined by a script), its frameElement is
-  // the element made here, its document an empty about:blank, its realm not win's. Else (realm null) the check runs
-  // as before, judged by the page's toString. The frame carries the attribute <mark>-p; clear.js removes it.
+  // The frame counts only when it is a real, fresh child of win: the page's builtins that make it (createElement,
+  // appendChild, the contentWindow getter, and Reflect.apply and getOwnPropertyDescriptor, which every call and lookup
+  // here goes through) are native by its judge and print the same text as the frame's own (a Proxy or a bound function
+  // prints no name), it is win's indexed child (an index of a WindowProxy cannot be redefined by a script), its
+  // frameElement is the element made here, its document an empty about:blank, its realm not win's. Else (realm null)
+  // the check runs as before v1.1.8, judged by the page's toString. Only then is the frame marked, with its own
+  // setAttribute (the page's is no part of the realm and may be wrapped, EF1 F7): <mark>-p, which clear.js removes,
+  // aria-hidden and hidden.
   const PRISTINE = CFG.m + '-p';
   const realm = (() => {
     let frame = null;
     try {
       const make = win.Document.prototype.createElement;
       const add = win.Node.prototype.appendChild;
-      const mark = win.Element.prototype.setAttribute;
       const cw = (A(gopd, null, [win.HTMLIFrameElement.prototype, 'contentWindow']) || {}).get;
       frame = A(make, doc, ['iframe']);
-      A(mark, frame, [PRISTINE, '']);
-      A(mark, frame, ['aria-hidden', 'true']);
-      A(mark, frame, ['hidden', '']);
       frame.style.cssText = 'display:none !important'; // CSSOM: a CSP without unsafe-inline blocks only the attribute
       A(add, doc.documentElement, [frame]);
       const iw = A(cw, frame, []);
@@ -237,8 +241,16 @@
       const fresh = child && iw !== win && iw.Function !== win.Function && iw.parent === win &&
         iw.frameElement === frame && iw.location.href === 'about:blank' && !!d.body && d.body.firstChild === null &&
         iw.frames.length === 0;
-      if (fresh && nativeBy(T, T) && nativeBy(T, A) && nativeBy(T, gopd) && nativeBy(T, make) && nativeBy(T, add) &&
-        nativeBy(T, mark) && nativeBy(T, cw)) return { iw, T, frame };
+      const twin = (f, g) => nativeBy(T, f) && A(T, f, []) === A(T, g, []);
+      if (fresh && nativeBy(T, T) && twin(A, iw.Reflect.apply) && twin(gopd, iw.Object.getOwnPropertyDescriptor) &&
+        twin(make, iw.Document.prototype.createElement) && twin(add, iw.Node.prototype.appendChild) &&
+        twin(cw, (A(gopd, null, [iw.HTMLIFrameElement.prototype, 'contentWindow']) || {}).get)) {
+        const mark = iw.Element.prototype.setAttribute;
+        A(mark, frame, [PRISTINE, '']);
+        A(mark, frame, ['aria-hidden', 'true']);
+        A(mark, frame, ['hidden', '']);
+        return { iw, T, frame };
+      }
     } catch (e) { /* no pristine realm: the check below runs as before */ }
     try { if (frame) frame.remove(); } catch (e) { /* ignore */ }
     return null;
@@ -246,7 +258,9 @@
   const fnText = realm ? realm.T : win.Function.prototype.toString;
   const native = (f) => nativeBy(fnText, f);
   const desc = (proto, name) => A(gopd, null, [proto, name]) || {};
-  const subtle = win.crypto && win.crypto.subtle;
+  // The crypto of this function's realm (the document vaultd runs it in, also when the form is in a frame): its promises
+  // are this realm's, so the awaits of the key and the plain text look up no "then" (the awaits, below).
+  const subtle = window.crypto && window.crypto.subtle;
   // The builtins of window w. A table without a prototype: nothing a page adds to Object.prototype shows in it, and
   // it is never handed to page code.
   const take = (w) => ({
@@ -277,8 +291,6 @@
     prevented: desc(w.Event.prototype, 'defaultPrevented').get,
     preventDefault: w.Event.prototype.preventDefault,
     submitter: w.SubmitEvent ? desc(w.SubmitEvent.prototype, 'submitter').get : undefined,
-    Promise: w.Promise,
-    then: desc(w.Promise.prototype, 'then').value,
     setTimeout: w.setTimeout,
     dispatch: w.EventTarget.prototype.dispatchEvent,
     listen: w.EventTarget.prototype.addEventListener,
@@ -310,20 +322,51 @@
   });
   const B = take(win);
   const P = realm ? take(realm.iw) : null;
-  // The value path: builtins that receive the key, the drop file's bytes or text, a value, or that the awaits and the
-  // checks rest on (Button: an instanceof test, only the page's own constructor answers it). They are always the
-  // page's, and the fill is refused when one of them is not native. Every other one (listeners, timers, the events
-  // that carry no value, clicks, attributes, form getters, URL) that is not native, or whose text differs from its
-  // pristine counterpart's (a bound or another native function), is taken from the pristine realm instead.
-  const VALUE = { __proto__: null, apply: 1, gopd: 1, proto: 1, hasOwn: 1, importKey: 1, decrypt: 1, parse: 1,
-    TextDecoder: 1, decode: 1, atob: 1, charCodeAt: 1, Uint8Array: 1, InputEvent: 1, Promise: 1, then: 1, dispatch: 1,
-    setValue: 1, getValue: 1, Button: 1, RegExp: 1, exec: 1 };
+  // Which of them the fill calls (EF1 F1): the page's own when it is native and, with a pristine realm, prints the same
+  // text as its pristine counterpart; else the pristine realm's, called on the page's objects (a method, getter or
+  // setter of the browser checks its receiver's interface, not its realm), so that a page's wrapper, a Proxy or a bound
+  // function is never called, with a value or without. That holds for the value path too: the builtins that receive
+  // the key, the drop file's bytes or text, or a value (Reflect.apply and the descriptor and prototype lookups,
+  // crypto.subtle's importKey and decrypt, JSON.parse, TextDecoder and decode, atob, charCodeAt, Uint8Array, InputEvent,
+  // dispatchEvent, the value setter and getter, the paste's DataTransfer and setData, and in sign-up mode RegExp and
+  // exec). Only the page's own can serve for OWN: HTMLButtonElement (an instanceof test answers only with the page's
+  // own constructor); Reflect.apply and getOwnPropertyDescriptor were checked with the realm. One of those that is not
+  // native refuses the fill (tampered), and so does any other one when there is no pristine realm (judged by the
+  // page's toString, as before v1.1.8). The optional ones (the paste's ClipboardEvent, DataTransfer and setData,
+  // getRandomValues) are taken from the realm the same way, and without one are checked where they are used (the paste
+  // event is left out, a fixed pause), never a refusal. The page's Promise and then are not taken at all (EF1b: the
+  // awaits below).
+  const OWN = { __proto__: null, apply: 1, gopd: 1, Button: 1 };
+  const OPTIONAL = { __proto__: null, ClipboardEvent: 1, DataTransfer: 1, setData: 1, getRandomValues: 1 };
   const same = (a, b) => {
     try { return A(fnText, a, []) === A(fnText, b, []); } catch (e) { return false; }
   };
   let pristineUsed = false;
-  // An await reads the awaited promise's "constructor" (and, for a promise of another realm, calls its "then"): both
-  // must be the natives, as data properties, in the realm of this function and in the page's (a frame may differ).
+  let intact = native(fnText);
+  for (const k in B) {
+    if ((k === 'requestSubmit' || k === 'submitter') && !B[k]) continue; // older browsers: optional
+    if ((k === 'RegExp' || k === 'exec') && !SIGNUP) continue; // a login never runs a value through them
+    if (native(B[k]) && (!P || OWN[k] === 1 || same(B[k], P[k]))) continue;
+    if (P && OWN[k] !== 1 && native(P[k])) {
+      B[k] = P[k];
+      pristineUsed = true;
+      continue;
+    }
+    if (OPTIONAL[k] !== 1) intact = false;
+  }
+  // The awaits (v1.4, EF1b; docs/THREATS.md 4.2). An await of a promise of this function's realm whose prototype's
+  // "constructor" is that realm's own (intrinsic) Promise reads that one property and goes on inside the engine: it
+  // never looks up "then" and never calls the global Promise. So the page's global Promise and its promises' then may
+  // be anything (zone.js, which Angular loads, replaces the one and patches the other; it also wraps the timers and
+  // listeners, which the table above then takes from the pristine realm). The fill's own promises (the pauses) are made
+  // with the intrinsic Promise; the key and the plain text come as promises of this realm (subtle, above); and right
+  // before either is awaited, quiet checks the promise in hand: no own "constructor" or "then", and of this realm with
+  // its prototype's "constructor" still the intrinsic as a data property, or of another realm (a page that swapped the
+  // crypto object, a browser that makes it elsewhere) with that realm's native "constructor" and "then" as data
+  // properties (the await then calls that "then"). The intrinsic is IP's "constructor" at the arm: native, owning IP as
+  // its prototype and, with a pristine realm, printing the pristine Promise's text (a Proxy or a bound function prints
+  // no name); without one, IP's "then" must be native too (judged by the page's toString, as before v1.1.8). The
+  // prototypes are read with the lookups chosen above.
   const dataIs = (o, name, v) => {
     const d = A(gopd, null, [o, name]);
     return !!d && d.get === undefined && d.set === undefined && d.value === v;
@@ -331,24 +374,27 @@
   const IP = A(B.proto, null, [(async () => {})()]);
   const codeCtor = desc(IP, 'constructor').value;
   const codeThen = desc(IP, 'then').value;
-  const promisesIntact = () => dataIs(B.Promise.prototype, 'constructor', B.Promise) &&
-    dataIs(B.Promise.prototype, 'then', B.then) && dataIs(IP, 'constructor', codeCtor) && dataIs(IP, 'then', codeThen);
-  let intact = native(fnText) && native(codeCtor) && native(codeThen) && !!codeCtor && codeCtor.prototype === IP &&
-    promisesIntact();
-  for (const k in B) {
-    if ((k === 'requestSubmit' || k === 'submitter') && !B[k]) continue; // older browsers: optional
-    // Optional/guarded at use: a missing or non-native one is not "tampered" (the paste event is skipped, or a fixed
-    // pause is used), so a value never flows through a replacement of them.
-    if (k === 'ClipboardEvent' || k === 'DataTransfer' || k === 'setData' || k === 'getRandomValues') continue;
-    if ((k === 'RegExp' || k === 'exec') && !SIGNUP) continue; // a login never runs a value through them
-    if (native(B[k]) && (!P || VALUE[k] === 1 || same(B[k], P[k]))) continue;
-    if (P && VALUE[k] !== 1 && native(P[k])) {
-      B[k] = P[k];
-      pristineUsed = true;
-      continue;
+  // The pristine realm's Promise and then, read now: the frame may be gone when a promise is checked.
+  const pPromise = realm ? realm.iw.Promise : null;
+  const pThen = realm ? desc(realm.iw.Promise.prototype, 'then').value : null;
+  const thenFree = () => !!realm || dataIs(IP, 'then', codeThen);
+  const intrinsic = native(codeCtor) && !!codeCtor && codeCtor.prototype === IP && dataIs(IP, 'constructor', codeCtor) &&
+    (realm ? same(codeCtor, pPromise) : native(codeThen) && thenFree());
+  intact = intact && intrinsic;
+  // An await of p runs no page code (above); checked right before it, in the same task.
+  const quiet = (p) => {
+    try {
+      if (A(B.hasOwn, p, ['constructor']) || A(B.hasOwn, p, ['then'])) return false;
+      const pp = A(B.proto, null, [p]);
+      if (pp === IP) return dataIs(IP, 'constructor', codeCtor) && thenFree();
+      const c = desc(pp, 'constructor').value;
+      const t = desc(pp, 'then').value;
+      return native(c) && native(t) && dataIs(pp, 'constructor', c) && dataIs(pp, 'then', t) && c.prototype === pp &&
+        (!realm || same(c, pPromise) && same(t, pThen));
+    } catch (e) {
+      return false;
     }
-    intact = false;
-  }
+  };
   // URL and its origin getter go together: an object of one realm, the getter of the same.
   if (P && (B.URL === P.URL) !== (B.urlOrigin === P.urlOrigin)) {
     B.URL = P.URL;
@@ -383,7 +429,8 @@
   const stamp = () => {
     try { win.top[CFG.m] = win.top.location.href; } catch (e) { /* ignore */ }
   };
-  const wait = (ms) => new B.Promise((res) => { A(B.setTimeout, timerWin, [res, ms]); });
+  // A pause: a promise of the intrinsic Promise (the awaits above), resolved by the timer chosen above.
+  const wait = (ms) => new codeCtor((res) => { A(B.setTimeout, timerWin, [res, ms]); });
   // A random integer in [lo, hi] from the page's crypto.getRandomValues (never Math.random). When it is not native or
   // not available, a fixed mid value, so a fill never blocks on a missing or replaced builtin.
   const rnd = (lo, hi) => {
@@ -563,14 +610,15 @@
   // Groups: the shown password fields of one form, or, without a form, of one container (the nearest of a field's 5
   // ancestors that holds a shown control that is not a field's adornment). Each group is judged; exactly one that
   // passes is the sign-up form (none: the first group's refusal; several: many_forms). A group is refused for 3 or more
-  // password fields (many_passwords), a current-password one (autocomplete, or its words: current_password), one that
-  // already holds a value (password_filled), change-password words on a heading or the submit control
-  // (change_password), a form whose action leaves the allowed origins (form_action). It passes as a new/repeat pair
-  // (two password fields); it is refused as a login form (login_form) when every submit control of the group reads as
-  // a log-in; it passes when its submit control reads as a sign-up and no control of the group reads as a log-in;
-  // else when a password field is "new-password", a heading reads as a sign-up, or the page's path does; else
-  // no_evidence. The method is checked only when the browser sends the form (a single-page app's form is GET by
-  // default and its script sends it).
+  // password fields (many_passwords), a current-password one (autocomplete, or its words: current_password; a field
+  // marked "new-password" only by the words a person reads, never its id or name, EF1 F5), one that already holds a
+  // value (password_filled), change-password words on a heading or the submit control (change_password), a form whose
+  // action leaves the allowed origins (form_action). It passes as a new/repeat pair (two password fields); it is
+  // refused as a login form (login_form) when every submit control of the group reads as a log-in; it passes when its
+  // submit control reads as a sign-up and no control of the group reads as a log-in; else when a heading reads as a
+  // sign-up, or the page's path does, or a password field is "new-password" (for the login mode's check, not beside a
+  // log-in heading or a forgotten-password link: loginSigns); else no_evidence. The method is checked only when the
+  // browser sends the form (a single-page app's form is GET by default and its script sends it).
   const CTLS = 'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"]';
   const container = (f) => {
     let n = f.parentElement;
@@ -597,11 +645,17 @@
   };
   const loginLike = (b) => reads(RX.triggerText, ctlWords(b)) && !reads(RX.signup, ctlWords(b)) &&
     !reads(RX.signupStop, ctlWords(b));
+  // A login form may mark its password field "new-password" to keep the browser's autofill away (FX-V's risk of SR-A
+  // L6): when that is a group's only sign-up evidence, a heading that reads as a log-in or a shown link or control of
+  // the group that reads as a forgotten password (forgotPassword) tells a login form, which a registration form does
+  // not carry. Read by the login mode's check only.
+  const loginSigns = (scope, heads) => reads(RX.triggerText, heads) ||
+    qsa(scope, 'a, ' + CTLS).some((b) => shown(b) && reads(RX.forgotPassword, ctlWords(b)));
   // What a group's controls, headings and path say: 'login' when every submit control (without one, every control)
   // reads as a log-in and none as a sign-up; 'signup' when the submit control reads as a sign-up and no control reads
-  // as a log-in, or a password field is "new-password", a heading or the page's path reads as a sign-up; else 'login'
-  // when a control reads as a log-in, '' when nothing does.
-  const evidence = (scope, pws, sub, heads) => {
+  // as a log-in, or a heading or the page's path reads as a sign-up, or a password field is "new-password" (forLogin:
+  // without loginSigns); else 'login' when a control reads as a log-in, '' when nothing does.
+  const evidence = (scope, pws, sub, heads, forLogin) => {
     const ctls = qsa(scope, CTLS).filter((b) => shown(b) && !adornment(b, pws));
     const subs = qsa(scope, SUBMITS).filter((b) => shown(b) && !adornment(b, pws));
     const sends = subs.length ? subs : ctls;
@@ -610,16 +664,31 @@
     }
     const anyLogin = ctls.some(loginLike);
     if (sub.button && reads(RX.signup, ctlWords(sub.button)) && !anyLogin) return 'signup';
-    if (pws.some((p) => tokens(p).includes('new-password')) || reads(RX.signup, heads) || signupPath()) return 'signup';
+    if (reads(RX.signup, heads) || signupPath()) return 'signup';
+    if (pws.some((p) => tokens(p).includes('new-password')) && !(forLogin && loginSigns(scope, heads))) return 'signup';
     return anyLogin ? 'login' : '';
   };
-  // ev: the group passed on positive evidence, not only as a new/repeat pair (the login mode refuses it, SR-A L6).
-  const judge = (scope, pws) => {
+  // The words a person reads for a field: its labels, aria-label and placeholder; not its id or name, which only the
+  // site's code reads.
+  const readWords = (f) => {
+    const out = [words(getA(f, 'placeholder')), words(getA(f, 'aria-label'))];
+    Array.from(f.labels || []).forEach((l) => out.push(words(l.textContent)));
+    (getA(f, 'aria-labelledby') || '').split(/\s+/).forEach((id) => {
+      const l = id ? doc.getElementById(id) : null;
+      if (l) out.push(words(l.textContent));
+    });
+    return out;
+  };
+  // A current-password field: autocomplete "current-password", or its words reading so; for a field the page marks
+  // "new-password", only the words a person reads (a site may name its sign-up field "current-password", EF1 F5).
+  const currentField = (p) => tokens(p).includes('current-password') ||
+    reads(RX.currentPassword, tokens(p).includes('new-password') ? readWords(p) : labelWords(p));
+  // ev: the group passed on positive evidence, not only as a new/repeat pair (the login mode refuses it, SR-A L6);
+  // forLogin: the login mode's check asks.
+  const judge = (scope, pws, forLogin) => {
     const no = (d) => ({ a: 'no_signup_form', d });
     if (pws.length >= 3) return no('many_passwords');
-    if (pws.some((p) => tokens(p).includes('current-password') || reads(RX.currentPassword, labelWords(p)))) {
-      return no('current_password');
-    }
+    if (pws.some(currentField)) return no('current_password');
     if (pws.some((p) => getV(p) !== '')) return no('password_filled');
     const sub = submitter(pws[0], pws, true);
     const heads = headings(scope);
@@ -627,7 +696,7 @@
       return no('change_password');
     }
     if (sub.form && !destination(sub.form, sub.kind === 1 ? sub.button : null).ok) return no('form_action');
-    const e = evidence(scope, pws, sub, heads);
+    const e = evidence(scope, pws, sub, heads, forLogin);
     const ok = { a: 'ok', d: '', scope, pws, ev: e === 'signup' };
     if (pws.length === 2 || e === 'signup') return ok;
     return no(e === 'login' ? 'login_form' : 'no_evidence');
@@ -763,8 +832,9 @@
   // carry it to keep the browser's autofill away. An unknown login sent in round 1 can bring such a form up.
   // v1.4 (SR-A L6): nor the group of the password field the login would fill when the sign-up rule takes it on
   // positive evidence (a sign-up submit control and no log-in control, or, unless every submit control reads as a
-  // log-in, "new-password", a sign-up heading or path): a one-field registration form. A login form that carries
-  // "new-password" and a log-in button still fills.
+  // log-in, a sign-up heading or path, or "new-password" with no log-in heading and no forgotten-password link
+  // beside it): a one-field registration form. A login form that carries "new-password" and a log-in button, heading
+  // or forgotten-password link still fills.
   const signup = () => {
     const pwsShown = Array.from(doc.querySelectorAll('input[type="password"]')).filter(visible);
     if (pwsShown.some((p) => {
@@ -776,7 +846,7 @@
     const p = findPassword();
     if (!p) return false;
     const scope = p.form || container(p);
-    const j = judge(scope, shownPasswords().filter((f) => (f.form || container(f)) === scope));
+    const j = judge(scope, shownPasswords().filter((f) => (f.form || container(f)) === scope), true);
     return j.a === 'ok' && j.ev;
   };
   if (!SIGNUP) {
@@ -814,11 +884,13 @@
     let clicked = false; // the submit control was clicked (or requestSubmit called)
     try {
       if (!allowed()) { put('wrong_site'); return; }
-      // The key and the plain text pass only through awaits whose promise lookups are still the natives.
-      if (!promisesIntact()) { put('error', { d: 'page_builtins' }); return; }
-      const key = await A(B.importKey, subtle, ['raw', b64(CFG.k), 'AES-GCM', false, ['decrypt']]);
-      if (!promisesIntact()) { put('error', { d: 'page_builtins' }); return; }
-      const pt = await A(B.decrypt, subtle, [{ name: 'AES-GCM', iv: b64(raw.iv) }, key, b64(raw.ct)]);
+      // The key and the plain text pass only through awaits that run no page code (quiet).
+      const kp = A(B.importKey, subtle, ['raw', b64(CFG.k), 'AES-GCM', false, ['decrypt']]);
+      if (!quiet(kp)) { put('error', { d: 'page_builtins' }); return; }
+      const key = await kp;
+      const dp = A(B.decrypt, subtle, [{ name: 'AES-GCM', iv: b64(raw.iv) }, key, b64(raw.ct)]);
+      if (!quiet(dp)) { put('error', { d: 'page_builtins' }); return; }
+      const pt = await dp;
       raw = null;
       const dec = new B.TextDecoder();
       let c = A(B.parse, win.JSON, [A(B.decode, dec, [pt])]);

@@ -189,8 +189,16 @@ func (j *job) signupRound(ctx context.Context) (Result, bool) {
 
 // decideSignup maps a reading after a sign-up's round to its end (as decide does for a password round); ok false:
 // keep watching. The password fields gone (another origin, a code step, nothing asked) is signed_up; a field the fill
-// touched marked invalid, a password field still shown, or a page that never settled is signup_unclear.
+// touched marked invalid, a password field still shown, a challenge (v1.4: the site wants a person before it takes
+// the sign-up; detail captcha), or a page that never settled is signup_unclear.
 func decideSignup(r reading, same int, early bool) (Result, bool) {
+	// unclear is signup_unclear with detail d, or captcha when a challenge shows.
+	unclear := func(d string) (Result, bool) {
+		if r.Cap {
+			d = "captcha"
+		}
+		return result(SignupUnclear, d), true
+	}
 	switch {
 	case !r.O:
 		return result(SignedUp, "left_origin"), true
@@ -198,13 +206,18 @@ func decideSignup(r reading, same int, early bool) (Result, bool) {
 		return result(SignupUnclear, "field_error"), true
 	case r.Pw && !r.Kept && early:
 		// A new page asks for a password: the form again with an error, or the site's login page. It cannot tell.
-		return result(SignupUnclear, "asked_again"), true
+		return unclear("asked_again")
 	case r.Pw && early:
 		return Result{}, false // the filled form is still shown: the site may be at work
 	case r.Pw:
-		return result(SignupUnclear, "form_stays"), true
+		return unclear("form_stays")
 	case r.Otp:
 		return result(SignedUp, "code"), true
+	case r.Cap && early:
+		// The form is gone and a challenge shows ("verifying your request"): it may pass by itself, so the watch goes on.
+		return Result{}, false
+	case r.Cap:
+		return unclear("")
 	case early && (r.Mv || same >= sameDocDone):
 		return result(SignedUp, ""), true
 	case early:

@@ -23,6 +23,10 @@ const (
 	LoginRejected Outcome = "login_rejected"
 	// LoginSent: a login-only step was sent and the site moved on without asking for a password or a code.
 	LoginSent Outcome = "login_sent"
+	// Captcha (v1.4): a login step or a password step was sent and the site shows a challenge ("verify you are
+	// human") with nothing else asked: it waits for a person. Detail login_step (no password went out) or
+	// password_step. The fill's tab is handed over, as after login_sent.
+	Captcha Outcome = "captcha"
 
 	// Outcomes of a sign-up (Mode ModeSignup, PROTOCOL.md §9.6 "Sign-up mode").
 
@@ -86,8 +90,8 @@ type Request struct {
 type Result struct {
 	Outcome Outcome
 	Detail  string // a short code (^[a-z_]{1,32}$) for logs and the report
-	// Tab (done, needs_code and login_sent only) is the fill's own tab where the site's session now continues, handed
-	// to the caller after its login tab was closed (TabSyntax); "" when there is none.
+	// Tab (done, needs_code, login_sent and captcha only) is the fill's own tab where the site's session now continues,
+	// handed to the caller after its login tab was closed (TabSyntax); "" when there is none.
 	Tab string
 }
 

@@ -637,14 +637,33 @@ func ValidOutcome(o string) bool {
 	switch o {
 	case wire.OutcomeDone, wire.OutcomeNeedsCode, wire.OutcomeRejected, wire.OutcomeWrongSite, wire.OutcomeNoLoginForm,
 		wire.OutcomeTargetGone, wire.OutcomeBackendUnavailable, wire.OutcomeTimeout, wire.OutcomeEnvelopeInvalid,
-		wire.OutcomeNotAccepted, wire.OutcomeLoginRejected, wire.OutcomeLoginSent, wire.OutcomeSignedUp,
+		wire.OutcomeNotAccepted, wire.OutcomeLoginRejected, wire.OutcomeLoginSent, wire.OutcomeCaptcha, wire.OutcomeSignedUp,
 		wire.OutcomeSignupUnclear, wire.OutcomeNoSignupForm, wire.OutcomeLoginMismatch, wire.OutcomePasswordRules:
 		return true
 	}
 	return false
 }
 
-// report sends a request's outcome, retried for up to a minute; a repeated envelope event repeats it.
+// olderOutcome is the nearest outcome an older vault knows, for the outcomes it does not; "" for the rest (vaultd's,
+// PROTOCOL §9.7): before v1.1.1 not_accepted, login_rejected and login_sent, before v1.4 captcha. A sign-up's outcomes
+// have none: a vault that asks for a sign-up knows them.
+func olderOutcome(o string) string {
+	switch o {
+	case wire.OutcomeNotAccepted, wire.OutcomeLoginRejected:
+		return wire.OutcomeRejected
+	case wire.OutcomeLoginSent:
+		return wire.OutcomeNeedsCode // the session goes on in the tab, as after a code request
+	case wire.OutcomeCaptcha:
+		// The site waits for a person in the tab, and the record is not touched (a done would mark it used and confirm
+		// a sign-up's password).
+		return wire.OutcomeLoginSent
+	}
+	return ""
+}
+
+// report sends a request's outcome, retried for up to a minute; a repeated envelope event repeats it. An older vault
+// refuses the outcomes it does not know as invalid: the report then goes once more, at once, with the nearest outcome
+// it knows and the real one as the detail (the status keeps the real one).
 func (m *Manager) report(r *person, pr *Pairing, req string, dr *doneReq) {
 	m.mu.Lock()
 	if dr.reported || dr.reporting {
@@ -668,9 +687,15 @@ func (m *Manager) report(r *person, pr *Pairing, req string, dr *doneReq) {
 		if !m.fenced(r) {
 			return // another process holds the lease now: it answers for the person (SR2 I3)
 		}
+		m.mu.Lock()
+		outcome, detail := dr.outcome, dr.detail
+		if dr.older {
+			outcome, detail = olderOutcome(dr.outcome), dr.outcome
+		}
+		m.mu.Unlock()
 		cctx, cancel := context.WithTimeout(urgent(m.ctx), 15*time.Second)
 		err := m.cli.call(cctx, key, wire.OpReport, wire.Report{Common: m.common(pr), Req: req,
-			Outcome: dr.outcome, Detail: dr.detail}, nil)
+			Outcome: outcome, Detail: detail}, nil)
 		cancel()
 		if err == nil {
 			m.mu.Lock()
@@ -681,6 +706,14 @@ func (m *Manager) report(r *person, pr *Pairing, req string, dr *doneReq) {
 		if isCode(err, wire.ErrRevoked) {
 			m.revoked(r)
 			return
+		}
+		if isCode(err, wire.ErrInvalid) && outcome == dr.outcome && olderOutcome(dr.outcome) != "" {
+			m.mu.Lock()
+			dr.older = true
+			m.mu.Unlock()
+			m.log.Info("vault does not know the outcome: reported again as the nearest it knows", "req", req,
+				"outcome", dr.outcome, "sent_as", olderOutcome(dr.outcome))
+			continue
 		}
 		if isCode(err, wire.ErrInvalid) || isCode(err, wire.ErrDenied) {
 			m.log.Warn("vault refused a report", "req", req, "error", code(err))

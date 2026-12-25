@@ -88,7 +88,8 @@ type Vault struct {
 	insts     map[string]*instSeen // rcv → instances, as vault keeps them (rule 5)
 	tripped   []string             // receivers a tripwire revoked (rule 1 or 5)
 	wake      chan struct{}
-	beforeKey func() // runs before a key is taken in (SetBeforeKey)
+	beforeKey func()          // runs before a key is taken in (SetBeforeKey)
+	unknown   map[string]bool // report outcomes refused as invalid, as an older vault does (SetUnknownOutcomes)
 	// Presence, as vault keeps it (PROTOCOL §8.5): the polls each receiver holds now, when its last one ended, and how
 	// long it counts as online after that.
 	holding   map[string]int
@@ -473,6 +474,11 @@ func (v *Vault) authed(w http.ResponseWriter, r *http.Request, op string, body w
 		var rep wire.Report
 		_ = json.Unmarshal(raw, &rep)
 		v.mu.Lock()
+		if v.unknown[rep.Outcome] {
+			v.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, wire.ErrorAnswer{Error: "invalid"})
+			return
+		}
 		delete(v.sticky[rc.id], rep.Req)
 		// A report ends the request, a sign-up's in keying too (v1.4): its key_needed goes.
 		evs := v.events[rc.id][:0]
@@ -612,6 +618,16 @@ func (v *Vault) trip(rc *receiver) {
 	defer v.mu.Unlock()
 	rc.revoked, v.tripped = true, append(v.tripped, rc.id)
 	v.notify()
+}
+
+// SetUnknownOutcomes makes the fake refuse reports of these outcomes as invalid, as a vault that predates them does.
+func (v *Vault) SetUnknownOutcomes(outcomes ...string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.unknown = map[string]bool{}
+	for _, o := range outcomes {
+		v.unknown[o] = true
+	}
 }
 
 // SetBeforeKey makes every key call run f before vault takes the key in (nil: none): a key on its way.

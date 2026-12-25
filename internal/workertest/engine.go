@@ -27,6 +27,8 @@ type Page struct {
 	Signup bool
 	// Reject: a sent form comes back asking for the password (a wrong password).
 	Reject bool
+	// Challenge: after the send the page asks nothing but shows a challenge ("verify you are human").
+	Challenge bool
 	// Check is arm.js's answer in check mode (a sign-up's pre-check).
 	Check map[string]any
 	// Sent are the login and the password of every form the page sent, as arm.js decrypted them.
@@ -207,7 +209,8 @@ func (p *Page) evaluate(t *fakeTab, fn string) any {
 		return map[string]any{"s": p.slot, "d": ""}
 	case has("o") && has("m"): // probe.js
 		asked := !t.sent || p.Reject
-		return map[string]any{"o": true, "pw": asked, "rs": true, "mv": t.sent && !p.Reject, "kept": false}
+		return map[string]any{"o": true, "pw": asked, "rs": true, "mv": t.sent && !p.Reject, "kept": false,
+			"cap": t.sent && p.Challenge}
 	case has("m"): // clear.js
 		return 1
 	}

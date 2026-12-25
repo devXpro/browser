@@ -8,8 +8,8 @@
 // AES-256-GCM ciphertext of the values whose one-time key is only in arm.js's text, and arm.js decrypts, fills (as a
 // password manager's paste) and sends. A login fills in a tab the engine opens next to the caller's tab (no script of
 // the caller's pages ran in it or holds a reference to it) and hands that tab over after a login that went on (done,
-// needs_code, login_sent); a sign-up (Request.Mode ModeSignup) fills in the caller's own tab and leaves it there
-// (docs/THREATS.md 4.20). Engine.Precheck looks at a sign-up's tab before any value exists.
+// needs_code, login_sent) or waits for a person (captcha); a sign-up (Request.Mode ModeSignup) fills in the caller's
+// own tab and leaves it there (docs/THREATS.md 4.20). Engine.Precheck looks at a sign-up's tab before any value exists.
 //
 // # What the engine guarantees
 //

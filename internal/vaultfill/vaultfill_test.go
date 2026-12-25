@@ -133,6 +133,24 @@ func TestFillRejected(t *testing.T) {
 	noValues(t, fake)
 }
 
+// A login whose password step is answered by a challenge ends captcha: the engine's tab is handed over (the person
+// solves it there with browser_handoff) and the values are masked for it, as after a login that went on.
+func TestFillCaptcha(t *testing.T) {
+	conn, fake := connect(t)
+	fake.Page.Challenge = true
+	res, _ := Fill(context.Background(), conn, engine(), request(fill.ModeLogin))
+	if res.Outcome != fill.Captcha || res.Detail != "password_step" || res.Tab == "" || res.Tab == workertest.FirstTab {
+		t.Fatalf("fill: %+v", res)
+	}
+	p := fake.Page
+	if tabs := p.Tabs(); len(tabs) != 1 || tabs[0] != res.Tab {
+		t.Fatalf("tabs after the hand-over: %v", tabs)
+	}
+	if len(p.Protected) != 1 || p.Protected[0]["browserId"] != res.Tab || p.EndActive[0] != res.Tab {
+		t.Fatal("the challenge's tab did not get the guards, or is not the active one")
+	}
+}
+
 // A sign-up fills the bound tab itself, opens no tab, and hands only the password to the guards (the login is the
 // assistant's own).
 func TestFillSignup(t *testing.T) {

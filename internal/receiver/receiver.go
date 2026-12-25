@@ -362,6 +362,7 @@ type doneReq struct {
 	detail    string
 	reported  bool
 	reporting bool
+	older     bool // vault refused the outcome as unknown: it goes as olderOutcome, the real one as the detail
 	at        time.Time
 }
 

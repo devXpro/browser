@@ -157,9 +157,10 @@ func (j *job) stands(o Outcome) bool {
 	return handsOver(o)
 }
 
-// handsOver tells the outcomes after which the site's session goes on in the fill's tab: it is handed to the caller.
+// handsOver tells the outcomes after which the site's session goes on in the fill's tab: it is handed to the caller
+// (after captcha, so that a person can solve the challenge there).
 func handsOver(o Outcome) bool {
-	return o == Done || o == NeedsCode || o == LoginSent
+	return o == Done || o == NeedsCode || o == LoginSent || o == Captcha
 }
 
 // note records a refusal of the driver.
@@ -213,11 +214,12 @@ func (j *job) eval(ctx context.Context, fn string, cfg map[string]any, ref strin
 }
 
 // finish runs after every fill, whatever its outcome: it empties every field the fill filled in its tab. After done,
-// needs_code and login_sent it then hands the fill's tab (emptied) to the caller: it closes the caller's login tab and
-// reports the tab's id in res.Tab, so that a site which keeps its session in one tab (a bank) is not reloaded away
-// from it. After every other outcome it closes the fill's tab and leaves the caller's. When the field-clearing page
-// function fails twice, the tab may still hold a value: it is closed whatever the outcome, needs_code included,
-// nothing is handed over (res.Tab stays empty), and after done the caller's tab is reloaded.
+// needs_code, login_sent and captcha it then hands the fill's tab (emptied) to the caller: it closes the caller's
+// login tab and reports the tab's id in res.Tab, so that a site which keeps its session in one tab (a bank) is not
+// reloaded away from it, and a challenge stays where a person can solve it. After every other outcome it closes the
+// fill's tab and leaves the caller's. When the field-clearing page function fails twice, the tab may still hold a
+// value: it is closed whatever the outcome, needs_code included, nothing is handed over (res.Tab stays empty), and
+// after done the caller's tab is reloaded.
 //
 // Before a hand-over it reads the tab's URL as the caller would list it (SR4 L2): a URL that carries the password (a
 // page sent the form by GET with its own script) is never handed over; the tab is closed and the outcome is
@@ -385,14 +387,24 @@ func (j *job) open(ctx context.Context, pageURL string) (Result, bool) {
 // waitPage waits for the fill's tab on an allowed origin. It goes on at once when the snapshot shows a text box, else
 // once the page has been on an allowed origin for PageGrace, counted from the first of the consecutive snapshots on
 // one: a field with opacity 0 or a pop-up past the snapshot's cut never shows there, and ensureForm and arm.js decide
-// from the page itself. When PageWait passed it goes on if the page is on an allowed origin, else it is wrong_site.
+// from the page itself. When PageWait passed it goes on if the page is on an allowed origin, else it is wrong_site. A
+// snapshot that fails (a browser that answers while the new tab has no document yet, F4) is taken again within
+// PageWait, as one off the origins; a tab that is gone, a refusal, the deadline, or a failure when PageWait passed end
+// the wait with the snapshot's failure.
 func (j *job) waitPage(ctx context.Context) (Result, bool) {
 	until := time.Now().Add(j.t.PageWait)
 	var since time.Time // the first of the consecutive snapshots on an allowed origin; zero while off them
 	for {
 		s, err := j.snapshot(ctx)
 		if err != nil {
-			return fail(err, "snapshot"), false
+			if k := kindOf(err); k == KindGone || k == KindRefused || k == kindDeadline || time.Now().After(until) {
+				return fail(err, "snapshot"), false
+			}
+			since = time.Time{}
+			if !sleep(ctx, j.t.Step*2) {
+				return result(Timeout, "page_wait"), false
+			}
+			continue
 		}
 		now, on := time.Now(), origin.Allowed(s.URL, j.origins)
 		switch {
@@ -722,6 +734,9 @@ type reading struct {
 	Kept bool // a marked input is still in a document, visible or not
 	Rs   bool // the top document's readyState is complete
 	Mv   bool // the top page moved since the submission: a new document, or another location (an SPA route)
+	// Cap: a challenge shows (a captcha's frame or widget, or a busy region holding one: "verifying your request"):
+	// the site wants a person before it goes on (v1.4).
+	Cap bool
 }
 
 // page is what of a reading the watch compares: everything but the readiness.
@@ -745,13 +760,14 @@ func (j *job) probe(ctx context.Context) (reading, bool) {
 		Kept bool  `json:"kept"`
 		Rs   *bool `json:"rs"`
 		Mv   bool  `json:"mv"`
+		Cap  bool  `json:"cap"`
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return reading{}, false
 	}
 	// A probe that does not tell the readiness (one from before v1.1.1) counts as loaded.
 	return reading{O: p.O, Pw: p.Pw, Otp: p.Otp, Lg: p.Lg, Err: p.Err, Kept: p.Kept, Rs: p.Rs == nil || *p.Rs,
-		Mv: p.Mv}, true
+		Mv: p.Mv, Cap: p.Cap}, true
 }
 
 // watch follows the page from outside after a round (§9.6 step 8) and decides how the round ended; next is true when
@@ -825,6 +841,11 @@ func decide(r reading, afterPassword bool, same int, early bool) (res Result, ne
 			return result(LoginRejected, "login_error"), false, true
 		case early:
 			return Result{}, false, false
+		case r.Cap:
+			// No password step and a challenge shows (often the login step again, on a new page whose field the fill
+			// never marked): the site did not take the step yet; a person must solve it (v1.4, never login_sent or
+			// login_rejected).
+			return result(Captcha, "login_step"), false, true
 		case r.Lg:
 			return result(LoginRejected, "login_stays"), false, true
 		default:
@@ -848,6 +869,12 @@ func decide(r reading, afterPassword bool, same int, early bool) (res Result, ne
 	case r.Pw || r.Lg:
 		return result(Rejected, ""), false, true
 	// Nothing is asked from here on.
+	case r.Cap && early:
+		// A challenge shows ("verifying you are human"): it may pass by itself, so the watch goes on.
+		return Result{}, false, false
+	case r.Cap:
+		// The password went out and the site waits for a person to solve a challenge: never done (v1.4).
+		return result(Captcha, "password_step"), false, true
 	case early && (r.Mv || same >= sameDocDone):
 		return result(Done, ""), false, true
 	case early:

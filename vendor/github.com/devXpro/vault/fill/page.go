@@ -27,9 +27,10 @@ var (
 // passed as w in the CFG of open.js and arm.js. Read once; they marshal back to the same JSON object.
 var words = mustWords(wordsJSON)
 
-// wordKeys are the lists open.js and arm.js read (the last seven only arm.js, in sign-up mode).
+// wordKeys are the lists open.js and arm.js read (the last eight only arm.js's sign-up rule, which a login's check
+// of the form runs too).
 var wordKeys = []string{"triggerText", "triggerAttr", "stop", "loginField", "searchField",
-	"signup", "signupPath", "signupStop", "currentPassword", "changePassword", "mailField", "userField"}
+	"signup", "signupPath", "signupStop", "currentPassword", "changePassword", "mailField", "userField", "forgotPassword"}
 
 // mustWords reads the embedded word lists: a JSON object of strings with every list of wordKeys non-empty.
 func mustWords(data []byte) map[string]string {

@@ -270,3 +270,35 @@ func TestALoginKeyHasNoMode(t *testing.T) {
 		t.Fatal("a login's tab was pre-checked")
 	}
 }
+
+// A login that meets a challenge reports captcha (v1.4): the tab stays the agent's, for the person to solve it with
+// browser_handoff. A vault before v1.4 refuses the outcome as invalid: the report goes again at once as login_sent with
+// captcha as its detail (vaultd's fallback), which touches no record.
+func TestCaptchaAndItsFallback(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		e, rcv, target := signupEnv(t)
+		e.f.mu.Lock()
+		e.f.result = receiver.FillResult{Outcome: wire.OutcomeCaptcha, Detail: "password_step"}
+		e.f.mu.Unlock()
+		if older {
+			e.v.SetUnknownOutcomes(wire.OutcomeCaptcha, wire.OutcomeSignedUp)
+		}
+		e.v.KeyNeeded(rcv, reqID("c"), target, 2)
+		key := <-e.v.Keys
+		if err := e.v.Envelope(key, vaulttest.Login{Site: signupSite, Login: markerLogin, Password: markerPassword,
+			Target: target}); err != nil {
+			t.Fatal(err)
+		}
+		rep := <-e.v.Reports
+		switch {
+		case !older && (rep.Outcome != wire.OutcomeCaptcha || rep.Detail != "password_step"):
+			t.Fatalf("report: %+v", rep)
+		case older && (rep.Outcome != wire.OutcomeLoginSent || rep.Detail != wire.OutcomeCaptcha):
+			t.Fatalf("report to an older vault: %+v", rep)
+		}
+		waitFor(t, "recent", func() bool {
+			r := e.m.Status(alice).Recent
+			return len(r) == 1 && r[0].Outcome == wire.OutcomeCaptcha
+		})
+	}
+}
