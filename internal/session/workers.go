@@ -241,6 +241,14 @@ func (m *Manager) onEvent(s *Session, e worker.Event) {
 			Tabs   int      `json:"tabs"`
 		}
 		if e.Decode(&r) == nil {
+			m.mu.Lock()
+			filling := s.vaultFill
+			m.mu.Unlock()
+			if filling {
+				// As page_changed (SR-B L2): an address may hold a value the worker does not mask yet. The worker holds
+				// the event until the fill's end; one that comes during a fill all the same keeps no address.
+				r.Lost = nil
+			}
 			m.noteRestart(s, r.Reason, r.Tabs, r.Lost)
 		}
 	}

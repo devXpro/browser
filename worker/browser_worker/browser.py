@@ -55,6 +55,9 @@ ALLOWED_SCHEMES = ("http://", "https://")
 FILL_DIALOGS = {"alert": True, "confirm": False, "prompt": False}
 # The longest a fill's window stays open when main never closes it (a fill takes at most 45 s, its clear 5 s more).
 FILL_WINDOW_S = 90.0
+# Events that may carry a page's address or a download's name: while a fill's window is open they wait, for a value
+# may be in them that the worker masks only once main handed it over (engine.protect); fill_end sends them.
+HELD_IN_FILL = frozenset({"restarted", "download_started", "download_done"})
 SETTLE_S = 3.0
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 # Inputs whose values are never shown: passwords, payment card data and one-time codes (by autocomplete, or by a
@@ -208,10 +211,13 @@ def check_url(url: Any) -> str:
 
 
 class Gate:
-    """One browser, one writer: page ops share it; a Vault fill (clearing included) and the browser's lifecycle
-    have it alone, and a waiting one goes before page ops that come after it. A Vault fill waits for the page ops
-    that run; a lifecycle op that preempts (a save, a close) stops them instead (they are cancelled and answer
-    `busy`), so it never waits behind a long navigation or wait."""
+    """One browser, one writer: page ops share it; the browser's lifecycle has it alone, and a waiting one goes
+    before page ops that come after it. A lifecycle op that preempts (a save, a close) stops the page ops that run
+    (they are cancelled and answer `busy`), so it never waits behind a long navigation or wait; one that does not
+    (a launch, the memory watchdog's restart) waits for them. A Vault fill is many engine ops that share it (main
+    holds the session alone for all of them): `hold` keeps a lifecycle op off while a fill's window is open, so that
+    it neither cancels nor cuts in between the fill's ops; it waits for the window to close (at most FILL_WINDOW_S)
+    before it holds the page ops back."""
 
     def __init__(self) -> None:
         self._cond = asyncio.Condition()
@@ -235,8 +241,13 @@ class Gate:
                 self._cond.notify_all()
 
     @contextlib.asynccontextmanager
-    async def exclusive(self, preempt: bool = False) -> AsyncIterator[None]:
+    async def exclusive(self, preempt: bool = False, hold: Callable[[], float] | None = None) -> AsyncIterator[None]:
         async with self._cond:
+            # hold: the seconds the fill's window has left. Every shared op that ends wakes this up (engine.end
+            # closes the window); no await between the last look and the count below, so no window opens unseen.
+            while hold is not None and (left := hold()) > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._cond.wait(), left)
             self._writers_waiting += 1
             try:
                 if preempt:
@@ -312,7 +323,8 @@ class BrowserSession:
     ) -> None:
         self._s = settings
         self.engine = engine
-        self._emit = emit
+        self._out = emit
+        self._held: list[tuple[str, dict[str, Any]]] = []  # events HELD_IN_FILL that wait for the fill's end
         self._capture_jpeg = capture_jpeg
         self._live_running = live_running
         self.gate = Gate()
@@ -589,14 +601,32 @@ class BrowserSession:
         finally:
             self._restarting = False
 
+    def _emit(self, ev: str, /, **fields: Any) -> None:
+        """Sends an event to main; one of HELD_IN_FILL waits while a fill's window is open (fill_end sends it)."""
+        if ev in HELD_IN_FILL and self.filling:
+            self._held.append((ev, fields))
+            return
+        self._send_held()
+        self._out(ev, **fields)
+
+    def _send_held(self) -> None:
+        """Sends the events that waited for a fill, once its window is closed: main's emit masks them then, with the
+        fill's values known."""
+        if self.filling or not self._held:
+            return
+        held, self._held = self._held, []
+        for ev, fields in held:
+            self._out(ev, **fields)
+
     def _memory_share(self) -> float | None:
         got = memory.usage(self._s.cgroup_dir)
         return None if got is None else got[0] / got[1]
 
     async def memory_check(self) -> None:
         """The watchdog's look at the container's memory. Past memory_restart_at of the limit, the browser restarts
-        between ops: never while a Vault fill has the gate, the live view is open or a download runs. It does again
-        only once the usage fell under memory_rearm_at (a restart that does not help is not repeated)."""
+        between ops: never while a Vault fill's window is open (a restart that comes during one waits for its end),
+        the live view is open or a download runs. It does again only once the usage fell under memory_rearm_at (a
+        restart that does not help is not repeated)."""
         got = memory.usage(self._s.cgroup_dir)
         if got is None or self.ctx is None or self._restarting:
             return
@@ -604,12 +634,12 @@ class BrowserSession:
         if not self._memory_armed:
             self._memory_armed = share < self._s.memory_rearm_at
             return
-        busy = self._live_running() or any(d.state == "in_progress" for d in self._downloads.values())
+        busy = self.filling or self._live_running() or any(d.state == "in_progress" for d in self._downloads.values())
         if share < self._s.memory_restart_at or busy:
             return
         self._restarting = True
         try:
-            async with self.gate.exclusive():  # running ops finish first; a fill has the gate alone
+            async with self.gate.exclusive(hold=self.fill_left):  # running ops finish first, a fill's window too
                 if self.ctx is None or self._live_running():
                     return
                 self._memory_armed = False
@@ -1516,6 +1546,10 @@ class BrowserSession:
         """A Vault fill's window is open (fill_begin)."""
         return time.monotonic() < self._fill_until
 
+    def fill_left(self) -> float:
+        """The seconds a fill's window has left, 0 when none is open: the lifecycle waits them out (Gate.exclusive)."""
+        return max(0.0, self._fill_until - time.monotonic())
+
     def fill_begin(self) -> int:
         """Opens a Vault fill's window (main holds the session alone meanwhile): until fill_end, and FILL_WINDOW_S at
         most, every page dialog is answered as it opens by Paseo's policy, as is every dialog open now, so that no
@@ -1529,8 +1563,10 @@ class BrowserSession:
 
     def fill_end(self, page: Page | None) -> None:
         """Closes the fill's window; page, when it is still open, becomes the active tab (the agent's tab, or the one
-        the fill handed over), and a page change goes out for it with the fill's values masked."""
+        the fill handed over), and a page change goes out for it with the fill's values masked, as do the events that
+        waited for the window (HELD_IN_FILL), after main had the fill's answer."""
         self._fill_until = 0.0
+        asyncio.get_running_loop().call_later(0.25, self._send_held)
         if page is not None and page in self._pages and not page.is_closed():
             self._active = page
             self._spawn(_bring_to_front(page))

@@ -130,8 +130,8 @@ class Redactor:
         """Vault passwords filled in this tab (the page guard keeps them masked)."""
         return [s for s in self._by_page.get(page, []) if s.password and s.vault]
 
-    def _for(self, page: Any) -> list[Secret]:
-        out = [s for ss in self._by_page.values() for s in ss if s.vault]
+    def _for(self, page: Any, vault: bool = True) -> list[Secret]:
+        out = [s for ss in self._by_page.values() for s in ss if s.vault] if vault else []
         if page is not None:
             out += [s for s in self._by_page.get(page, []) if not s.vault]
         return out
@@ -149,10 +149,11 @@ class Redactor:
                     return MASK
         return text
 
-    def redact(self, obj: Any, page: Any = None) -> Any:
+    def redact(self, obj: Any, page: Any = None, vault: bool = True) -> Any:
         """A copy of a JSON-like value with the Vault values (and, with `page`, that tab's seen values) masked; the
-        value itself when nothing applies."""
-        secrets = self._for(page)
+        value itself when nothing applies. vault=False masks only the tab's seen values (the fill engine's own
+        snapshot, which must see the page as it is)."""
+        secrets = self._for(page, vault)
         if not secrets:
             return obj
         secrets.sort(key=lambda s: len(s.value), reverse=True)

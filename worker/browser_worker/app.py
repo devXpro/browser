@@ -21,7 +21,7 @@ from .display import DisplayError, Xvfb
 from .engines import load_engine
 from .focus import FocusWatch
 from .live import LiveStream
-from .ops import MAX_STREAM, STREAM_OPS, Ops
+from .ops import ENGINE_PREFIX, MAX_STREAM, STREAM_OPS, Ops
 from .protocol import (
     KIND_FILE_CHUNK,
     KIND_PROFILE_CHUNK,
@@ -144,11 +144,14 @@ class Worker:
 
     async def _handle(self, req: Request) -> None:
         started = time.monotonic()
-        # Every string that leaves the worker has the values filled from Vault masked.
+        # Every string that leaves the worker has the values filled from Vault masked, but for the answers of the fill
+        # engine's own ops (SR-B L4): only main's Vault fill sends them, and it never logs or forwards them. Masked,
+        # an earlier value inside a URL, a snapshot or a page function's JSON would blind the engine's own checks.
+        # Their error messages are masked all the same.
         redact = self.session.redactor.redact
         try:
             result = await self.ops.run(req)
-            text = answer_ok(req.id, redact(result))
+            text = answer_ok(req.id, result if req.op.startswith(ENGINE_PREFIX) else redact(result))
             outcome = "ok"
             if len(text.encode()) > MAX_ANSWER:
                 text = answer_error(req.id, ErrorCode.TOO_LARGE, "the answer is over 1 MiB: ask for less")

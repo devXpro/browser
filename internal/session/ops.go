@@ -34,6 +34,10 @@ func (m *Manager) handedOver(s *Session) bool {
 // Call runs op on the person's running browser and gives the worker's result. Navigation results and results that
 // name the page update the session's URL and title.
 func (m *Manager) Call(ctx context.Context, p store.Person, op string, args any) (json.RawMessage, error) {
+	if strings.HasPrefix(op, worker.EnginePrefix) {
+		// The fill engine's ops are the Vault fill's own (internal/vaultfill): their answers are not masked (SR-B L4).
+		return nil, ErrEngineOp
+	}
 	s, conn, err := m.running(p)
 	if err != nil {
 		return nil, err

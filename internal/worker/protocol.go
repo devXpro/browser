@@ -70,7 +70,9 @@ const (
 	OpInputKey      = "input.key"
 	OpInputText     = "input.text"
 	// The fill engine's operations (main's own Vault fills only, never an assistant's tool): Paseo's seven browser
-	// calls on the session's tabs, the fill's window and the values' hand-over to the worker's guards.
+	// calls on the session's tabs, the fill's window and the values' hand-over to the worker's guards. Their answers
+	// are not masked by the worker (SR-B L4): nothing of them may reach a tool, a log or an event.
+	EnginePrefix     = "engine."
 	OpEngineTabs     = "engine.tabs"
 	OpEngineNewTab   = "engine.new_tab"
 	OpEngineCloseTab = "engine.close_tab"
