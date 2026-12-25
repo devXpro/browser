@@ -1,4 +1,4 @@
-.PHONY: test lint vendor image worker-test e2e e2e-sites check check-stripped pins-age fakepaseo-test fakepaseo
+.PHONY: test lint vendor image worker-test e2e e2e-sites engine-e2e check check-stripped pins-age fakepaseo-test fakepaseo
 
 # Bounded parallelism: the Mac is shared (briefs/RULES.md).
 GOFLAGS ?= -p=4
@@ -53,6 +53,11 @@ e2e:
 
 e2e-sites:
 	go test -tags e2e -count 1 -timeout 30m ./test/e2e -run TestSites -v -image $(IMAGE) $(if $(SHOTS),-shots $(SHOTS))
+
+# Vault's fill engine through main's driver and the real worker of IMAGE (test/enginefill, build tag e2e): logins and
+# sign-ups on local fixture pages, in the hub's worker box, on an internal network of the run's own.
+engine-e2e:
+	go test -tags e2e -count 1 -timeout 30m ./test/enginefill -run TestEngineFill -v -image $(IMAGE)
 
 # The hub's full module check: static rules, docker build, a sandboxed run and the conformance suite.
 # FAMILY_HUB is a family-hub checkout (a hub that knows workers, tunnel and requests passes the real manifest).
