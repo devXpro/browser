@@ -43,7 +43,6 @@ OP_TIMEOUTS: dict[str, float] = {
     "profile.get": STREAM_TIMEOUT_S,
     "downloads.get": STREAM_TIMEOUT_S,
     "upload": STREAM_TIMEOUT_S,
-    "vault.fill": 60.0,
     "input.text": 60.0,
     # The fill engine's operations answer browser_timeout themselves after 15 s, as Paseo does.
     "engine.tabs": 20.0,
@@ -54,11 +53,14 @@ OP_TIMEOUTS: dict[str, float] = {
     "engine.snapshot": 20.0,
     "engine.upload": 20.0,
     "engine.protect": 20.0,
+    "engine.begin": 20.0,
+    "engine.end": 20.0,
 }
 STREAM_OPS = frozenset({"profile.put", "upload"})
 MAX_DOWNLOAD_WAIT_S = 30.0
-# Ops that have the browser alone (a Vault fill and the lifecycle), and ops that share it with each other.
-EXCLUSIVE_OPS = frozenset({"vault.fill", "browser.launch", "browser.close", "profile.get", "profile.put", "site.clear"})
+# Ops that have the browser alone (the lifecycle), and ops that share it with each other. A Vault fill is many engine
+# ops: main holds the session alone for all of them (its own gate), and the person's input waits there too.
+EXCLUSIVE_OPS = frozenset({"browser.launch", "browser.close", "profile.get", "profile.put", "site.clear"})
 UNGATED_OPS = frozenset({"downloads.list", "downloads.get", "live.keepalive"})
 # Lifecycle ops that stop the page ops running instead of waiting for them (SR2 round 2, N-L1).
 PREEMPTING_OPS = frozenset({"profile.get", "browser.close", "site.clear"})
@@ -186,7 +188,6 @@ class Ops:
             "tabs.open": self.tabs_open,
             "tabs.select": lambda r: self._b.tab_select(r.args.get("index")),
             "tabs.close": lambda r: self._b.tab_close(r.args.get("index")),
-            "vault.fill": self.vault_fill,
             "engine.tabs": lambda r: self._engine(self.engine.list_tabs()),
             "engine.new_tab": lambda r: self._engine(self.engine.new_tab(r.args.get("url"))),
             "engine.close_tab": lambda r: self._engine(self.engine.close_tab(r.args.get("browserId"))),
@@ -196,9 +197,9 @@ class Ops:
             "engine.reload": lambda r: self._engine(self.engine.reload(r.args.get("browserId"))),
             "engine.snapshot": self.engine_snapshot,
             "engine.upload": self.engine_upload,
-            "engine.protect": lambda r: self._engine(
-                self.engine.protect(r.args.get("browserId"), r.args.get("origin"), r.args.get("values"))
-            ),
+            "engine.protect": self.engine_protect,
+            "engine.begin": lambda r: self._engine_now(self.engine.begin),
+            "engine.end": lambda r: self._engine_now(lambda: self.engine.end(r.args.get("browserId"))),
             "downloads.list": self.downloads_list,
             "downloads.get": self.downloads_get,
             "upload": self.upload,
@@ -444,15 +445,7 @@ class Ops:
     async def tabs_open(self, req: Request) -> dict[str, Any]:
         return await self._b.tab_open(req.args.get("url"), self._timeout(req))
 
-    # ------------------------------------------------------------ vault and files
-
-    async def vault_fill(self, req: Request) -> dict[str, Any]:
-        args = dict(req.args)
-        req.args.clear()  # the values live only in this call
-        try:
-            return await self._b.vault_fill(args)
-        finally:
-            args.clear()
+    # ------------------------------------------------------------ the fill engine and files
 
     async def _engine(self, call: Coroutine[Any, Any, dict[str, Any]]) -> dict[str, Any]:
         """An engine operation: its errors answer with Paseo's codes (browser_tab_not_found, browser_stale_ref,
@@ -464,6 +457,25 @@ class Ops:
             return await call
         except EngineError as exc:
             raise exc.op_error() from None
+
+    async def _engine_now(self, call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """A synchronous engine operation (begin, end): no browser answers no_browser."""
+        if self._b.ctx is None:
+            self._b.page()
+        try:
+            return call()
+        except EngineError as exc:
+            raise exc.op_error() from None
+
+    async def engine_protect(self, req: Request) -> dict[str, Any]:
+        args = dict(req.args)
+        req.args.clear()  # the values live only in this call (main sends them as a secret frame)
+        try:
+            return await self._engine(
+                self.engine.protect(args.get("browserId"), args.get("origin"), args.get("login"), args.get("password"))
+            )
+        finally:
+            args.clear()
 
     async def engine_snapshot(self, req: Request) -> dict[str, Any]:
         quirks = _get(req.args, "quirks", bool, None)

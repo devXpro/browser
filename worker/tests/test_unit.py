@@ -907,7 +907,8 @@ def test_hsts_state_travels_and_https_first_is_on(tmp_path: Path) -> None:
 
 
 async def test_gate_lifecycle_ops_preempt_and_fills_wait() -> None:
-    """N-L1: a save or close cancels the page ops that run; a Vault fill waits for them."""
+    """N-L1: a save or close cancels the page ops that run; an exclusive op that does not preempt (a launch) waits
+    for them."""
     from browser_worker.browser import Gate
 
     gate = Gate()
@@ -933,17 +934,6 @@ async def test_gate_lifecycle_ops_preempt_and_fills_wait() -> None:
     t0 = loop.time()
     async with gate.exclusive():
         assert short.done() and not short.cancelled() and loop.time() - t0 >= 0.25
-
-
-def test_vaultd_url_check() -> None:
-    from browser_worker.vault import carries
-
-    pw = 'p@ss w"ł/1'
-    from urllib.parse import quote, quote_plus
-
-    for url in (f"https://a.test/l?h={quote_plus(pw)}", f"https://a.test/l?h={quote(pw)}", f"https://a.test/{pw}"):
-        assert carries(url, pw), url
-    assert not carries("https://a.test/l?h=other", pw) and not carries("https://a.test/abc", "abc")
 
 
 # ---------------------------------------------------------------- the memory watchdog

@@ -53,6 +53,9 @@ class Settings:
     memory_restarts: int
     connect_timeout_s: float
     reconnect_s: float
+    # Tests only: plain-http hosts the browser treats as secure contexts (local fake sites; vault's fill engine needs
+    # WebCrypto, which a page has only in a secure context). Empty in the hub, which never sets WORKER_*.
+    test_secure_hosts: tuple[str, ...] = ()
 
     @property
     def connect_url(self) -> str:
@@ -145,4 +148,5 @@ def load(env: dict[str, str] | None = None) -> Settings:
         memory_restarts=int(e.get("WORKER_MEMORY_RESTARTS", "3")),
         connect_timeout_s=float(e.get("WORKER_CONNECT_TIMEOUT_S", "60")),
         reconnect_s=float(e.get("WORKER_RECONNECT_S", "60")),
+        test_secure_hosts=tuple(h.strip() for h in e.get("WORKER_TEST_SECURE_HOSTS", "").split(",") if h.strip()),
     )

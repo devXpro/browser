@@ -66,6 +66,13 @@ class Worker:
             settings, self.engine, self.emit, self.live.capture_jpeg, lambda: self.live.running
         )
         self.live.measure = self.session.viewport
+        if settings.test_secure_hosts:
+            # Tests only (WORKER_TEST_SECURE_HOSTS): such a host's pages are secure contexts, and Firefox's warning page
+            # for a secure page sending a form to an insecure one is off.
+            self.session.extra_prefs = {
+                "dom.securecontext.allowlist": ",".join(settings.test_secure_hosts),
+                "security.warn_submit_secure_to_insecure": False,
+            }
         self._xinput: XInput | None = None
         self.focus = FocusWatch(self.session.focus, self.emit)
         self.ops = Ops(settings, self.session, self.streams, self.live, self.xinput, self.focus, self.link.send_binary)

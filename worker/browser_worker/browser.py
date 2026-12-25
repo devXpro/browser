@@ -24,19 +24,17 @@ from PIL import Image
 from . import memory
 from . import snapshot as snap
 from .engines import Engine, LaunchSpec
-from .guard import GUARD_ON_DOCUMENT, GUARD_ON_ELEMENT, Redactor
+from .guard import GUARD_ON_DOCUMENT, Redactor
 from .navguard import GuardProxy, NavGuard, Refusal
 from .pacing import Pacing
 from .protocol import ErrorCode, OpError
-from .sites import normalise_origin, origin_of
-from .vault import VaultFiller
+from .sites import origin_of
 
 if TYPE_CHECKING:
     from playwright.async_api import (
         BrowserContext,
         Dialog,
         Download,
-        ElementHandle,
         FileChooser,
         Frame,
         Locator,
@@ -52,6 +50,11 @@ T = TypeVar("T")
 Tabs = tuple[list[tuple[str, str | None]], int]
 
 ALLOWED_SCHEMES = ("http://", "https://")
+# Paseo's dialog policy while it runs a command (dialog-handling.js), which the fill engine's page functions expect:
+# during a Vault fill's window (fill_begin) a dialog is answered as it opens, so that no page function waits behind it.
+FILL_DIALOGS = {"alert": True, "confirm": False, "prompt": False}
+# The longest a fill's window stays open when main never closes it (a fill takes at most 45 s, its clear 5 s more).
+FILL_WINDOW_S = 90.0
 SETTLE_S = 3.0
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 # Inputs whose values are never shown: passwords, payment card data and one-time codes (by autocomplete, or by a
@@ -342,9 +345,11 @@ class BrowserSession:
         self.navguard = NavGuard(settings.module_url)
         self.proxy = GuardProxy(self.navguard)
         # Dialog type -> accept: dialogs answered as they open instead of held for page.dialog (the Paseo stand-in
-        # answers them as Paseo does). None in the worker.
+        # answers them as Paseo does). None in the worker, which answers them so only during a fill (fill_begin).
         self.auto_dialogs: dict[str, bool] | None = None
-        # The Paseo stand-in's own launch options (a HAR recording, extra prefs); never set in the worker.
+        self._fill_until = 0.0  # the monotonic time a Vault fill's window closes by itself; 0 when none is open
+        # Test-only launch options: the Paseo stand-in's (a HAR recording, extra prefs) and WORKER_TEST_SECURE_HOSTS's
+        # prefs (app.py); never set in the hub.
         self.har_path: Path | None = None
         self.extra_prefs: dict[str, Any] | None = None
 
@@ -755,8 +760,9 @@ class BrowserSession:
         if dialog.type == "beforeunload":
             self._spawn(dialog.accept())
             return
-        if self.auto_dialogs is not None:
-            self._spawn(dialog.accept() if self.auto_dialogs.get(dialog.type, False) else dialog.dismiss())
+        policy = self.auto_dialogs if self.auto_dialogs is not None else FILL_DIALOGS if self.filling else None
+        if policy is not None:
+            self._spawn(_answer_dialog(dialog, policy))
             return
         pending = PendingDialog(
             dialog=dialog,
@@ -1505,6 +1511,32 @@ class BrowserSession:
 
     # ------------------------------------------------------------ vault
 
+    @property
+    def filling(self) -> bool:
+        """A Vault fill's window is open (fill_begin)."""
+        return time.monotonic() < self._fill_until
+
+    def fill_begin(self) -> int:
+        """Opens a Vault fill's window (main holds the session alone meanwhile): until fill_end, and FILL_WINDOW_S at
+        most, every page dialog is answered as it opens by Paseo's policy, as is every dialog open now, so that no
+        page function of the fill waits behind one. Returns how many open dialogs it answered."""
+        self._fill_until = time.monotonic() + FILL_WINDOW_S
+        open_now = list(self._dialogs.values())
+        self._dialogs.clear()
+        for pending in open_now:
+            self._spawn(_answer_dialog(pending.dialog, FILL_DIALOGS))
+        return len(open_now)
+
+    def fill_end(self, page: Page | None) -> None:
+        """Closes the fill's window; page, when it is still open, becomes the active tab (the agent's tab, or the one
+        the fill handed over), and a page change goes out for it with the fill's values masked."""
+        self._fill_until = 0.0
+        if page is not None and page in self._pages and not page.is_closed():
+            self._active = page
+            self._spawn(_bring_to_front(page))
+        if self._active is not None:
+            self._changed_soon(self._active)
+
     async def _reguard(self, page: Page) -> None:
         """A new document in a tab that holds a filled password gets the guard again (same origin frames)."""
         for secret in self.redactor.passwords(page):
@@ -1513,52 +1545,15 @@ class BrowserSession:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(frame.evaluate(GUARD_ON_DOCUMENT, secret.value), 5)
 
-    async def vault_fill(self, args: dict[str, Any]) -> dict[str, Any]:
-        page = self.page()
-        self._check_no_dialog(page)
-        origin = normalise_origin(str(args.get("origin", "")))
-        username = args.get("username") or ""
-        password = args.get("password") or ""
-        if not isinstance(username, str) or not isinstance(password, str) or not (username or password):
-            raise OpError(ErrorCode.BAD_REQUEST, "username or password is required")
-        uref, pref = args.get("username_ref"), args.get("password_ref")
-        for r in (uref, pref):
-            if r is not None and (not isinstance(r, str) or not snap.REF_RE.match(r)):
-                raise OpError(ErrorCode.BAD_REQUEST, "refs must look like e12 or f1e3")
 
-        # Main refuses a fill while the person has a hand-off open; the person's input here waits behind the fill
-        # at the gate, so it cannot move the page or the focus while the values go in.
-        async def protect(handle: ElementHandle, value: str, password: bool) -> None:
-            self.redactor.add(page, value, origin, password)
-            if password:
-                try:
-                    await handle.evaluate(GUARD_ON_ELEMENT, value)
-                except Exception as exc:
-                    log.warning("password guard not installed: %s", type(exc).__name__)
+async def _answer_dialog(dialog: Dialog, policy: dict[str, bool]) -> None:
+    with contextlib.suppress(Exception):
+        await (dialog.accept() if policy.get(dialog.type, False) else dialog.dismiss())
 
-        async def ref_handle(ref: str) -> ElementHandle | None:
-            loc = page.locator(f"aria-ref={ref}")
-            if await loc.count() == 0:
-                return None
-            return await loc.element_handle(timeout=3000)
 
-        filler = VaultFiller(page, origin, ref_handle, protect)
-        try:
-            result = await filler.run(username, password, uref, pref)
-        except OpError:
-            raise
-        except Exception as exc:
-            # Engine errors are never passed on; the log has their kind and a masked first line.
-            first = str(self.redactor.redact(str(exc).split("\n", 1)[0][:200], page))
-            log.warning("vault.fill failed: %s: %s", type(exc).__name__, first)
-            raise OpError(ErrorCode.INTERNAL, "the login could not be filled") from exc
-        finally:
-            del username, password
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(filler.clear(), 10)
-        out = await self._state(page)
-        out.update(result)
-        return out
+async def _bring_to_front(page: Page) -> None:
+    with contextlib.suppress(Exception):
+        await page.bring_to_front()
 
 
 def _log_failure(task: asyncio.Task[Any]) -> None:

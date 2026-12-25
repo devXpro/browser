@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 import pytest
+from conftest import ref_of, snapshot
 from fakemain import FakeMain, MainError
 from pageserver import CHECK_PASSWORD, PageServer
 
@@ -267,20 +268,53 @@ async def test_protect_masks_the_values_after_a_fill(main: FakeMain, pages: Page
     assert (await evaluate(main, bid, show))[0].endswith("Wrong-pass-for-bella-77")
     origin = pages.origin()
     out = await main.call(
-        "engine.protect",
-        {"browserId": bid, "origin": origin, "values": [{"value": "Wrong-pass-for-bella-77", "password": True}]},
+        "engine.protect", {"browserId": bid, "origin": origin, "login": LOGIN, "password": "Wrong-pass-for-bella-77"}
     )
-    assert out["protected"] == 1
-    # Every later answer masks it.
+    assert out == {"command": "protect", "protected": 2, "guarded": True}
+    # Every later answer masks them.
     assert (await evaluate(main, bid, show))[0] == "Engine login [hidden]"
-    pw = await main.call("engine.evaluate", {"browserId": bid, "function": "() => 'x Wrong-pass-for-bella-77'"})
-    assert "Wrong-pass" not in json.dumps(pw)
+    pw = await main.call(
+        "engine.evaluate", {"browserId": bid, "function": f"() => 'x Wrong-pass-for-bella-77 {LOGIN}'"}
+    )
+    assert "Wrong-pass" not in json.dumps(pw) and LOGIN not in json.dumps(pw)
     # The page guard keeps a field that holds it a password field.
     flip = """() => { const p = document.querySelector('[name=password]'); p.value = 'Wrong-pass-for-bella-77';
       p.type = 'text'; return new Promise((r) => setTimeout(() => r(p.type), 400)); }"""
     assert await evaluate(main, bid, flip) == "password"
     await main.call("engine.close_tab", {"browserId": bid})
-    assert await engine_error(main, "engine.protect", {"browserId": bid, "origin": origin, "values": []}) in (
-        "browser_tab_not_found",
-        "browser_invalid_argument",
-    )
+    # The tab the values went into is gone (the fill closed it): they are masked in every tab all the same.
+    other = await open_tab(main, pages.url("/p/engine-login.html"), "Sign in")
+    out = await main.call("engine.protect", {"browserId": bid, "origin": origin, "password": "Gone-tab-pass-55"})
+    assert out == {"command": "protect", "protected": 1, "guarded": False}
+    assert await evaluate(main, other, "() => 'y Gone-tab-pass-55'") == "y [hidden]"
+    for bad in ({"browserId": other, "origin": origin}, {"browserId": other, "origin": "nope", "password": "x-y-z"}):
+        assert await engine_error(main, "engine.protect", bad) == "browser_invalid_argument"
+    await main.call("engine.close_tab", {"browserId": other})
+
+
+async def test_a_fills_window_answers_dialogs(main: FakeMain, pages: PageServer) -> None:
+    """While a fill's window is open no page dialog holds a page function: alert accepted, confirm and prompt
+    dismissed (Paseo's policy while it runs a command), one open before it too; after it a dialog waits for the
+    assistant (page.dialog) again, and the tab end names becomes the active one."""
+    await close_all_but_one(main)
+    first = (await main.call("engine.tabs"))["tabs"][0]["browserId"]
+    bid = await open_tab(main, pages.url("/p/dialogs.html"), "Alert")
+    main.clear_events("dialog_opened")
+    await main.call("page.click", {"ref": ref_of(await snapshot(main), "button", "Potwierdź")})
+    assert (await main.wait_event("dialog_opened"))["type"] == "confirm"
+    main.clear_events("dialog_opened")
+    assert await main.call("engine.begin") == {"command": "begin", "answered": 1}
+    assert await evaluate(main, bid, "() => document.getElementById('out').textContent") == "confirm: false"
+    asked = "() => [alert('a'), confirm('c'), prompt('p', 'd')]"
+    assert await evaluate(main, bid, asked) == [None, False, None]
+    assert not [e for e in main.events if e["ev"] == "dialog_opened"]
+    assert await main.call("engine.end", {"browserId": first}) == {"command": "end", "active": True}
+    tabs = (await main.call("engine.tabs"))["tabs"]
+    assert [t["browserId"] for t in tabs if t["isActive"]] == [first], tabs
+    await main.call("tabs.select", {"index": 1})
+    await main.call("page.click", {"ref": ref_of(await snapshot(main), "button", "Alert")})
+    assert (await main.wait_event("dialog_opened"))["type"] == "alert"
+    await main.call("page.dialog", {"accept": True})
+    # A tab that is gone leaves the active one as it is.
+    assert await main.call("engine.end", {"browserId": "1-000000000000"}) == {"command": "end", "active": False}
+    await main.call("engine.close_tab", {"browserId": bid})

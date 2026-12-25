@@ -1,9 +1,10 @@
 """What keeps a login from Vault from ever showing: a type guard in the page and redaction of everything returned.
 
-After vault.fill, the filled values are remembered for the life of the tab:
+After a Vault fill (engine.protect, once the fill engine is done), the filled values are remembered for the life of
+the browser:
 - in the page, a guard (installed through the engine's isolated world, invisible to the page's own scripts) keeps
-  the filled password field, and any input holding a filled password, rendered as a password field: a "show
-  password" toggle (by the page, or by an assistant talked into clicking it) is turned back before the next paint;
+  any input holding a filled password rendered as a password field: a "show password" toggle (by the page, or by an
+  assistant talked into clicking it) is turned back before the next paint;
 - in the worker, every string it returns (answers, events, errors) has each filled value replaced by a fixed mask.
 """
 
@@ -55,7 +56,6 @@ GUARD_JS = """([el, secret]) => {
 }"""
 
 
-GUARD_ON_ELEMENT = f"(el, secret) => ({GUARD_JS})([el, secret])"
 GUARD_ON_DOCUMENT = f"(secret) => ({GUARD_JS})([null, secret])"
 
 

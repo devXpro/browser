@@ -1,8 +1,8 @@
-"""The fill engine's browser operations: the seven calls vaultd's fill engine makes to Paseo's agent MCP tools
-(browser_list_tabs, browser_new_tab, browser_close_tab, browser_evaluate, browser_reload, browser_snapshot,
-browser_upload), here on the session's own tabs, with the answers and errors Paseo 0.22 gives (vault's
-internal/vaultd/backend/paseo reads them), and `protect`, which hands the worker's guards a login's values once a
-fill is over.
+"""The fill engine's browser operations: the seven calls vault's fill engine (github.com/devXpro/vault/fill) makes to
+a browser, as Paseo's agent MCP tools answer them (browser_list_tabs, browser_new_tab, browser_close_tab,
+browser_evaluate, browser_reload, browser_snapshot, browser_upload), here on the session's own tabs, with Paseo 0.22's
+answers and errors; `begin` and `end`, the fill's window (dialogs answered as Paseo answers them while it runs a
+command); and `protect`, which hands the worker's guards a login's values once a fill is over.
 
 What differs from Paseo, on purpose:
 - the snapshot runs in the engine's isolated world (Camoufox runs page.evaluate there), its ref table too: a page's
@@ -14,7 +14,8 @@ What differs from Paseo, on purpose:
   the files from the agent's workspace, as Paseo does, and passes their bytes);
 - every answer goes through the session's Redactor (the snapshot with the tab's own seen values too). The Redactor
   learns a fill's values only from `protect`, which main calls once Fill returned: during the fill the tab list's
-  URLs are the page's own, so that the engine can see a password in one (vaultd's form_method check).
+  URLs are the page's own, so that the engine can see a password in one (its form_method check). Main holds the
+  session alone from `begin` to `end` and uses none of the worker's page events meanwhile.
 
 Only the module's main process reaches these operations (worker ops `engine.*`, ops.py); no assistant tool maps to
 them. Nothing here logs an argument, a page value or a page's text.
@@ -433,33 +434,54 @@ class EngineOps:
         await self._timed(run())
         return {"command": "upload", "browserId": browser_id, "ref": ref}
 
+    # ------------------------------------------------------------ a fill's window
+
+    def begin(self) -> dict[str, Any]:
+        """Opens a fill's window: dialogs are answered as they open (BrowserSession.fill_begin), the open ones too."""
+        return {"command": "begin", "answered": self._b.fill_begin()}
+
+    def end(self, browser_id: Any) -> dict[str, Any]:
+        """Closes the fill's window; the tab browser_id (the agent's, or the one the fill handed over) becomes the
+        active one when it is still open."""
+        page = None
+        if isinstance(browser_id, str) and browser_id:
+            with contextlib.suppress(EngineError):
+                page = self._page(browser_id)
+        self._b.fill_end(page)
+        return {"command": "end", "active": page is not None}
+
     # ------------------------------------------------------------ after a fill
 
-    async def protect(self, browser_id: Any, origin: Any, values: Any) -> dict[str, Any]:
-        """Hands the worker's guards a login the engine filled in the tab, once the fill is over and before anything
-        else acts in the session: each value is masked in every later answer and event (the Redactor), and a
-        password is kept rendered as a password field by the page guard (on the tab's documents of the origin, and
-        again on each new one), as after vault.fill. The values live only in the Redactor."""
-        page = self._page(browser_id)
-        if not isinstance(origin, str) or not isinstance(values, list) or not values or len(values) > 4:
-            raise EngineError(INVALID, "origin and 1..4 values are required")
+    async def protect(self, browser_id: Any, origin: Any, login: Any, password: Any) -> dict[str, Any]:
+        """Hands the worker's guards the values of a fill, once it is over and before anything else acts in the
+        session: each value is masked in every later answer and event (the Redactor), and the password is kept
+        rendered as a password field by the page guard on the tab's documents of the origin (and again on each new
+        one). browser_id is the tab the values went into; when it is gone (the fill closed it), or "", they are masked
+        all the same and no guard is put. login may be "" (a sign-up's login is the assistant's own). The values live
+        only in the Redactor."""
+        if not isinstance(origin, str) or not isinstance(password, str) or not password:
+            raise EngineError(INVALID, "origin and password are required")
+        if login is not None and not isinstance(login, str):
+            raise EngineError(INVALID, "login must be a string")
         try:
             site = normalise_origin(origin)
         except OpError as exc:
             raise EngineError(INVALID, "origin") from exc
+        page = None
+        if isinstance(browser_id, str) and browser_id:
+            with contextlib.suppress(EngineError):
+                page = self._page(browser_id)
         n = 0
-        for v in values:
-            if not isinstance(v, dict) or not isinstance(v.get("value"), str) or not v["value"]:
-                raise EngineError(INVALID, "each value needs a value")
-            password = v.get("password") is True
-            self._b.redactor.add(page, v["value"], site, password)
-            n += 1
-            if password:
-                for frame in page.frames:
-                    if origin_of(frame.url) == site:
-                        with contextlib.suppress(Exception):
-                            await asyncio.wait_for(frame.evaluate(GUARD_ON_DOCUMENT, v["value"]), 5)
-        return {"command": "protect", "browserId": browser_id, "protected": n}
+        for value, is_password in ((login or "", False), (password, True)):
+            if value:
+                self._b.redactor.add(page, value, site, is_password)
+                n += 1
+        if page is not None:
+            for frame in page.frames:
+                if origin_of(frame.url) == site:
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(frame.evaluate(GUARD_ON_DOCUMENT, password), 5)
+        return {"command": "protect", "protected": n, "guarded": page is not None}
 
 
 def decode_files(files: Any) -> list[tuple[str, bytes, str]]:

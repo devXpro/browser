@@ -64,6 +64,8 @@ PREFS: dict[str, Any] = {
     "browser.formfill.enable": False,
     "extensions.formautofill.addresses.enabled": False,
     "extensions.formautofill.creditCards.enabled": False,
+    # Nor the session store: no form field's content in it (the worker never hands it back anyway, profiles.py).
+    "browser.sessionstore.privacy_level": 2,
     # No popups over the page in the live view.
     "browser.translations.automaticallyPopup": False,
     "browser.download.always_ask_before_handling_new_types": False,

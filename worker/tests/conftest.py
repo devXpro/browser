@@ -197,6 +197,25 @@ async def snapshot(m: FakeMain, **args: Any) -> str:
     return tree
 
 
+async def vault_values(m: FakeMain, pages: PageServer, login: str, password: str) -> None:
+    """What a Vault fill leaves in the active tab, for the tests of what keeps it hidden: the password in the page's
+    password field (the engine empties the fields it filled, and a page that keeps its own state puts the password
+    back; a page function in the page's own world puts it there here) and engine.protect, with which main hands the
+    values to the worker's guards once the engine is done."""
+    tabs = (await m.call("engine.tabs"))["tabs"]
+    bid = next(t["browserId"] for t in tabs if t["isActive"])
+    fn = (
+        "() => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;"
+        " const p = document.querySelector('input[type=password]');"
+        f" set.call(p, {json.dumps(password)}); p.dispatchEvent(new Event('input', {{ bubbles: true }})); }}"
+    )
+    await m.call("engine.evaluate", {"browserId": bid, "function": fn})
+    out = await m.call(
+        "engine.protect", {"browserId": bid, "origin": pages.origin(), "login": login, "password": password}
+    )
+    assert out == {"command": "protect", "protected": 2, "guarded": True}, out
+
+
 async def wait_tree(m: FakeMain, needle: str, timeout: float = 10.0) -> str:
     deadline = time.monotonic() + timeout
     tree = ""

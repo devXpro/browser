@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import WorkerProc, ref_of, snapshot, wait_tree
+from conftest import WorkerProc, ref_of, snapshot, vault_values, wait_tree
 from fakemain import FakeMain, MainError
 from pageserver import DOWNLOAD_BODY, PageServer
 
@@ -205,7 +205,7 @@ async def test_shadow_dom(main: FakeMain, pages: PageServer) -> None:
     await wait_tree(main, "cień: głęboko")
 
 
-# ---------------------------------------------------------------- passwords and vault.fill
+# ---------------------------------------------------------------- passwords and Vault values
 
 
 async def test_password_values_never_shown(main: FakeMain, pages: PageServer) -> None:
@@ -225,60 +225,53 @@ async def test_password_values_never_shown(main: FakeMain, pages: PageServer) ->
         assert "wpisane-haslo-123" not in text and not any(s in text for s in secrets)
 
 
-async def test_vault_fill_submits_and_clears(main: FakeMain, pages: PageServer) -> None:
-    await goto(main, pages.url("/p/login.html"))
-    before = len(pages.posts)
-    args = {"origin": pages.origin(), "username": "jan@example.net", "password": "S3kretne!hasło"}
-    out = await main.call("vault.fill", args)
-    assert out["filled"] == ["username", "password"] and out["submitted"] is True
-    assert "S3kretne" not in json.dumps(out) and "jan@example.net" not in json.dumps(out)
-    assert pages.posts[before:] == [
-        (f"a.test:{pages.port}", "/login", {"login": "jan@example.net", "haslo": "S3kretne!hasło"})
-    ]
-    assert out["title"] == "Zalogowano"
+async def test_a_sent_login_leaves_nothing_in_the_profile(pages: PageServer) -> None:
+    """SR-A I3: the browser keeps no submitted value. A login form filled as the fill engine fills it (the native
+    setter, in the page's own world) and sent leaves no saved login, no form history and no copy of either value
+    anywhere in the profile on disk."""
+    import sqlite3
 
+    from conftest import can_run_browser, start_worker, stop_worker
 
-async def test_vault_fill_spa_clears_fields(main: FakeMain, pages: PageServer) -> None:
-    await goto(main, pages.url("/p/login-spa.html"))
-    out = await main.call(
-        "vault.fill", {"origin": pages.origin(), "username": "ala@example.net", "password": "tajne-spa-1"}
-    )
-    assert out["filled"] == ["username", "password"]
-    tree = await wait_tree(main, "Błędne hasło")
-    assert "ala@example.net" not in tree and "tajne-spa-1" not in tree
-    assert pages.posts[-1][2] == {"email": "ala@example.net", "pw": "tajne-spa-1"}
-
-
-async def test_vault_fill_two_step(main: FakeMain, pages: PageServer) -> None:
-    await goto(main, pages.url("/p/login-twostep.html"))
-    out = await main.call(
-        "vault.fill", {"origin": pages.origin(), "username": "ola@example.net", "password": "drugi-krok"}
-    )
-    assert out["filled"] == ["username", "password"], out
-    assert pages.posts[-1][2] == {"user": "ola@example.net", "pass": "drugi-krok"}
-
-
-async def test_vault_fill_refuses_other_origins(main: FakeMain, pages: PageServer) -> None:
-    await goto(main, pages.url("/p/login.html"))
-    before = len(pages.posts)
-    for origin in (pages.origin("b.test"), pages.origin("www.a.test"), f"https://a.test:{pages.port}"):
-        with pytest.raises(MainError) as exc:
-            await main.call("vault.fill", {"origin": origin, "username": "u", "password": "nie-wolno-1"})
-        assert exc.value.code == "origin_mismatch" and "nie-wolno-1" not in exc.value.message
-    # A login form in a frame of another origin is never filled, by detection or by ref.
-    await goto(main, pages.url("/p/login-frame.html"))
-    tree = await wait_tree(main, "Zaloguj")
-    with pytest.raises(MainError) as exc:
-        await main.call("vault.fill", {"origin": pages.origin(), "username": "u", "password": "nie-wolno-2"})
-    assert exc.value.code == "no_fields"
-    pw_ref = ref_of(tree, "textbox", "Hasło")
-    with pytest.raises(MainError) as exc:
-        await main.call(
-            "vault.fill", {"origin": pages.origin(), "username": "u", "password": "nie-wolno-3", "password_ref": pw_ref}
+    if reason := can_run_browser():
+        pytest.skip(reason)
+    login, secret = "zapis@example.net", "Nie-Zapisuj!7-haslo"
+    w, m = await start_worker(":89")
+    try:
+        await m.call("browser.launch", {"incognito": False})
+        await m.call("page.navigate", {"url": pages.url("/p/login.html")})
+        bid = next(t["browserId"] for t in (await m.call("engine.tabs"))["tabs"] if t["isActive"])
+        fn = (
+            "() => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;"
+            f" const f = document.forms[0]; set.call(f.login, {json.dumps(login)});"
+            f" set.call(f.haslo, {json.dumps(secret)}); setTimeout(() => f.requestSubmit(), 0); }}"
         )
-    assert exc.value.code == "frame_origin_mismatch"
-    assert len(pages.posts) == before
-    assert not any("nie-wolno" in t for t in main.texts)
+        before = len(pages.posts)
+        await m.call("engine.evaluate", {"browserId": bid, "function": fn})
+        deadline = asyncio.get_running_loop().time() + 10
+        while len(pages.posts) == before:
+            assert asyncio.get_running_loop().time() < deadline, "the form was never sent"
+            await asyncio.sleep(0.2)
+        assert pages.posts[-1][2] == {"login": login, "haslo": secret}
+        await asyncio.sleep(2)  # form history and the password manager write after the submission
+        await m.call("browser.close")
+        profile = w.work / "profile"
+        assert profile.is_dir()
+        held = [
+            str(p.relative_to(profile))
+            for p in profile.rglob("*")
+            if p.is_file() and any(v.encode() in p.read_bytes() for v in (login, secret))
+        ]
+        assert not held, held
+        logins = profile / "logins.json"
+        assert not logins.exists() or not json.loads(logins.read_text()).get("logins"), "a saved login"
+        history = profile / "formhistory.sqlite"
+        if history.exists():
+            with contextlib.closing(sqlite3.connect(history)) as db:
+                rows = db.execute("SELECT value FROM moz_formhistory").fetchall()
+            assert not [r for r in rows if r[0] in (login, secret)], rows
+    finally:
+        assert await stop_worker(w) == 0
 
 
 # ---------------------------------------------------------------- tabs
@@ -966,9 +959,7 @@ async def test_filled_password_never_shows(main: FakeMain, pages: PageServer) ->
     # From Vault: the page puts the value back after the worker clears it, and the assistant clicks "show".
     await goto(main, pages.url("/p/login-show.html"))
     start = len(main.texts)
-    out = await main.call("vault.fill", {"origin": pages.origin(), "username": "ewa@example.net", "password": BLOCKS})
-    assert out["filled"] == ["username", "password"]
-    await asyncio.sleep(0.8)
+    await vault_values(main, pages, "ewa@example.net", BLOCKS)
     tree = await snapshot(main)
     await main.call("page.click", {"ref": ref_of(tree, "button", "Przełącz")})
     guarded = await _field_darkness(main)
@@ -998,8 +989,7 @@ async def test_screenshot_withheld_while_a_credential_shows(main: FakeMain, page
 
     await goto(main, pages.url("/p/login-show.html"))
     start = len(main.texts)
-    await main.call("vault.fill", {"origin": pages.origin(), "username": "iza@example.net", "password": secret})
-    await asyncio.sleep(0.8)
+    await vault_values(main, pages, "iza@example.net", secret)
     tree = await snapshot(main)
     assert (await shot())["ok"], "a masked field is not visible text"
     await main.call("page.click", {"ref": ref_of(tree, "button", "Pokaż hasło")})
@@ -1228,88 +1218,6 @@ async def test_unfinished_download_is_reported_failed(pages: PageServer) -> None
 # ---------------------------------------------------------------- SR2: Vault fills
 
 
-def _stolen(pages: PageServer, start: int, *values: str) -> list[tuple[str, str, dict[str, str]]]:
-    """Posts to b.test since start that carry any of the values."""
-    return [p for p in pages.posts[start:] if p[0].startswith("b.test") and any(v in json.dumps(p) for v in values)]
-
-
-async def test_vault_fill_has_the_browser_alone(main: FakeMain, pages: PageServer) -> None:
-    """SR2 H1: the assistant's browser_back right after vault_login waits for the fill; nothing reaches the page it
-    goes back to (a page that sends home every key and value it sees)."""
-    await goto(main, pages.url("/p/evil.html", host="b.test"))
-    await goto(main, pages.url("/p/login.html"))
-    start = len(pages.posts)
-    secret = "Wyscig!haslo-77"
-    order: list[str] = []
-
-    async def fill() -> dict:
-        out = await main.call_full(
-            "vault.fill", {"origin": pages.origin(), "username": "race@example.net", "password": secret}
-        )
-        order.append("fill")
-        return out
-
-    async def back() -> dict:
-        await asyncio.sleep(0.05)
-        out = await main.call_full("page.back")
-        order.append("back")
-        return out
-
-    filled, went_back = await asyncio.gather(fill(), back())
-    assert order == ["fill", "back"], order
-    assert filled["ok"] and filled["result"]["submitted"] is True, filled
-    assert went_back["ok"], went_back
-    await asyncio.sleep(1.0)
-    posts = pages.posts[start:]
-    assert (f"a.test:{pages.port}", "/login", {"login": "race@example.net", "haslo": secret}) in posts, posts
-    assert not [p for p in posts if p[0].startswith("b.test")], posts
-
-
-async def test_vault_fill_stops_when_the_page_leaves(main: FakeMain, pages: PageServer) -> None:
-    """SR2 H1: a login page that leaves for another site while the fill runs gets no password there."""
-    await goto(main, pages.url("/p/login-bounce.html"))
-    start = len(pages.posts)
-    secret = "Ucieczka!haslo-5"
-    out = await main.call_full(
-        "vault.fill", {"origin": pages.origin(), "username": "bounce@example.net", "password": secret}
-    )
-    await asyncio.sleep(1.5)
-    if not out["ok"]:
-        assert out["error"]["code"] in ("origin_mismatch", "stale_ref"), out
-    assert not _stolen(pages, start, secret, "bounce@example.net"), pages.posts[start:]
-
-
-@pytest.mark.parametrize(
-    ("page", "outcome", "detail", "filled"),
-    [
-        ("/p/login-elsewhere.html?to=form", "wrong_site", "form_action", []),
-        ("/p/login-elsewhere.html?to=button", "wrong_site", "form_action", []),
-        ("/p/login-elsewhere.html?to=late", "wrong_site", "form_action", ["username", "password"]),
-        ("/p/login-elsewhere.html?to=submit", "wrong_site", "form_action", ["username", "password"]),
-        ("/p/login-get.html", "no_login_form", "form_method", ["username", "password"]),
-        ("/p/login-get-said.html", "no_login_form", "form_method", []),
-        ("/p/login-autosubmit.html", "no_login_form", "form_method", ["username"]),
-        ("/p/signup.html", "no_login_form", "signup", []),
-        # The value never goes "into the focus": a page that moves it, or cuts the value, stops the fill.
-        ("/p/login-focus.html", "not_accepted", "focus_moved", ["username"]),
-        ("/p/login-short.html", "not_accepted", "value_reset", ["username"]),
-    ],
-)
-async def test_vault_fill_checks_where_the_form_goes(
-    main: FakeMain, pages: PageServer, page: str, outcome: str, detail: str, filled: list[str]
-) -> None:
-    """SR2 M1, as vaultd: the form sends to the login's origin by POST, and sign-up forms are not filled."""
-    await goto(main, pages.url(page))
-    start, hits = len(pages.posts), len(pages.hits)
-    secret = "Dokad!haslo-3"
-    out = await main.call("vault.fill", {"origin": pages.origin(), "username": "form@example.net", "password": secret})
-    assert (out["outcome"], out["detail"], out["filled"], out["submitted"]) == (outcome, detail, filled, False), out
-    await asyncio.sleep(0.5)
-    assert pages.posts[start:] == [], pages.posts[start:]
-    assert not [h for h in pages.hits[hits:] if h[1] in ("/login", "/steal", "/register")]
-    assert secret not in json.dumps(out) and not any(secret in t for t in main.texts)
-
-
 # ---------------------------------------------------------------- SR2: masking
 
 
@@ -1342,8 +1250,7 @@ async def test_wait_sees_only_masked_text(main: FakeMain, pages: PageServer) -> 
     """SR2 L2: browser_wait cannot test a masked value one character at a time, in the text or in the URL."""
     secret = "Wyrocznia!77"
     await goto(main, pages.url("/p/login-show.html"))
-    await main.call("vault.fill", {"origin": pages.origin(), "username": "wait@example.net", "password": secret})
-    await asyncio.sleep(0.8)
+    await vault_values(main, pages, "wait@example.net", secret)
     tree = await snapshot(main)
     await main.call("page.click", {"ref": ref_of(tree, "button", "Pokaż hasło")})
     await wait_tree(main, "Pokazano: [hidden]")
@@ -1419,34 +1326,6 @@ async def test_downloads_are_capped(pages: PageServer) -> None:
 # ---------------------------------------------------------------- SR2 round 2
 
 
-async def test_a_page_script_get_is_caught_by_the_url(main: FakeMain, pages: PageServer) -> None:
-    """N-I2: form.submit() by the page's own script skips the submit listener; the password in the URL shows it, the
-    tab leaves that address and the fill answers vaultd's no_login_form/form_method."""
-    await goto(main, pages.url("/p/login-script-get.html"))
-    secret = "Skrypt!haslo-8"
-    start = len(main.texts)
-    out = await main.call(
-        "vault.fill", {"origin": pages.origin(), "username": "skrypt@example.net", "password": secret}
-    )
-    assert (out["outcome"], out["detail"]) == ("no_login_form", "form_method"), out
-    tab = next(t for t in (await main.call("tabs.list"))["tabs"] if t["active"])
-    assert tab["url"] == "about:blank", tab
-    assert not [t for t in main.texts[start:] if secret in t or "Skrypt%21" in t]
-
-
-async def test_later_forms_work_after_a_login(main: FakeMain, pages: PageServer) -> None:
-    """N-L3: the submit listener looks only at the login form and is gone after the fill."""
-    await goto(main, pages.url("/p/login-and-search.html"))
-    out = await main.call(
-        "vault.fill", {"origin": pages.origin(), "username": "szuka@example.net", "password": "Szukaj!1"}
-    )
-    assert out["submitted"] is True and "outcome" not in out, out
-    tree = await wait_tree(main, "Zalogowano w tle")
-    await main.call("page.type", {"ref": ref_of(tree, "searchbox", "Szukaj"), "text": "rower", "submit": True})
-    out = await main.call("page.wait", {"url_contains": "q=rower", "timeout_ms": 8000})
-    assert out["title"] == "Formularz", out
-
-
 async def test_lifecycle_ops_stop_running_page_ops(main: FakeMain, pages: PageServer) -> None:
     """N-L1: a save does not wait behind a long navigation or wait; those answer busy."""
     await goto(main, pages.url("/p/form.html"))
@@ -1510,7 +1389,7 @@ async def test_saved_identity_survives_a_relaunch(main: FakeMain, worker: Worker
 
 async def test_live_stream_stops_without_keepalives(pages: PageServer) -> None:
     """N-L2: the worker stops a live stream main no longer keeps alive; live.stop with none running is a no-op; a
-    Vault fill is not refused while a stream runs (main gates fills on its hand-off)."""
+    Vault fill's engine ops are not refused while a stream runs (main gates fills on its hand-off)."""
     from conftest import can_run_browser, start_worker, stop_worker
 
     if reason := can_run_browser():
@@ -1523,10 +1402,9 @@ async def test_live_stream_stops_without_keepalives(pages: PageServer) -> None:
         for _ in range(4):  # kept alive past its 2 s
             await asyncio.sleep(1)
             assert (await m.call("live.keepalive"))["running"] is True
-        out = await m.call(
-            "vault.fill", {"origin": pages.origin(), "username": "live@example.net", "password": "Na!zywo1"}
-        )
-        assert out["submitted"] is True and "outcome" not in out, out
+        assert (await m.call("engine.begin"))["command"] == "begin"
+        await vault_values(m, pages, "live@example.net", "Na!zywo1")
+        await m.call("engine.end")
         await asyncio.sleep(3.5)
         assert (await m.call("live.keepalive"))["running"] is False
         while not m.frames.empty():
@@ -1574,7 +1452,7 @@ async def test_memory_watchdog_restarts_between_ops(pages: PageServer) -> None:
         await _set_and_check(m, pages, "a.test", "M1")
         secret = "Pamiec!haslo-4"
         await m.call("page.navigate", {"url": pages.url("/p/login.html")})
-        await m.call("vault.fill", {"origin": pages.origin(), "username": "pamiec@example.net", "password": secret})
+        await vault_values(m, pages, "pamiec@example.net", secret)
         await m.call("page.navigate", {"url": pages.url("/p/form.html")})
         await m.call("tabs.open", {"url": pages.url("/p/tabs.html", host="b.test")})
         # A tab moved on by a link: its address is the page's choice, not reopened but named (R3-L2).
