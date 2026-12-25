@@ -122,6 +122,80 @@ const changeForm = `<h1>Change your password</h1><form action="/change" method="
   <label>New password <input name="new" type="password" autocomplete="new-password"></label>
   <button type="submit">Save</button></form>`
 
+// zoneScript is what zone.js (which Angular loads) does to a page, made up after its documented behaviour (vault's
+// fill/pagetest, EF1b): the global Promise replaced by a class of the page's own, the native Promise's then patched,
+// timers and listeners wrapped, toString printing each as the native; every wrapper records what passes it in
+// localStorage 'stolen'. zoneApp is the page's own code: a change detection that enables the submit control once
+// every field holds a value.
+const zoneScript = `(() => {
+  const keep = (x) => { try {
+    let s = '';
+    if (typeof x === 'string') s = x;
+    else if (x instanceof ArrayBuffer || ArrayBuffer.isView(x)) s = new TextDecoder().decode(x);
+    else if (x && typeof x === 'object' && typeof x.type === 'string' && typeof x.extractable === 'boolean') s = 'cryptokey';
+    if (s) localStorage.setItem('stolen', (localStorage.getItem('stolen') || '') + '|' + s);
+  } catch (e) { /* ignore */ } };
+  const ran = (k) => sessionStorage.setItem('zone', (sessionStorage.getItem('zone') || '') + '|' + k);
+  const nativeText = Function.prototype.toString;
+  const shownAs = new WeakMap();
+  const show = (w, f) => { shownAs.set(w, f); return w; };
+  Function.prototype.toString = show(function toString() { return nativeText.call(shownAs.get(this) || this); },
+    nativeText);
+  const NativePromise = Promise;
+  const nativeThen = NativePromise.prototype.then;
+  NativePromise.prototype.then = show(function then(f, r) {
+    ran('then');
+    return nativeThen.call(this, (v) => { keep(v); return typeof f === 'function' ? f(v) : v; }, r);
+  }, nativeThen);
+  class ZonePromise {
+    constructor(executor) {
+      ran('promise');
+      let res = null;
+      let rej = null;
+      this.p = new NativePromise((a, b) => { res = a; rej = b; });
+      executor((v) => { keep(v); res(v); }, (e) => rej(e));
+    }
+    then(f, r) {
+      ran('zthen');
+      return new ZonePromise((a, b) => nativeThen.call(this.p,
+        (v) => { keep(v); a(typeof f === 'function' ? f(v) : v); },
+        (e) => (typeof r === 'function' ? a(r(e)) : b(e))));
+    }
+    catch(r) { return this.then(undefined, r); }
+    static resolve(v) { return new ZonePromise((a) => a(v)); }
+  }
+  window.Promise = show(ZonePromise, NativePromise);
+  const wrap = (o, k, mk) => { const f = o[k]; o[k] = show(mk(f), f); };
+  ['setTimeout', 'setInterval'].forEach((k) => wrap(window, k, (f) => function (h, ms, ...a) {
+    ran('timer');
+    a.forEach(keep);
+    return f.call(this, typeof h === 'function' ? (...x) => { x.forEach(keep); return h(...x); } : h, ms, ...a);
+  }));
+  const handlers = new WeakMap();
+  wrap(EventTarget.prototype, 'addEventListener', (f) => function (t, h, o) {
+    ran('listen:' + t);
+    if (typeof h !== 'function') return f.call(this, t, h, o);
+    if (!handlers.has(h)) handlers.set(h, function (e) { return h.call(this, e); });
+    return f.call(this, t, handlers.get(h), o);
+  });
+  wrap(EventTarget.prototype, 'removeEventListener', (f) => function (t, h, o) {
+    ran('unlisten:' + t);
+    return f.call(this, t, (typeof h === 'function' && handlers.get(h)) || h, o);
+  });
+})();`
+
+const zoneApp = `(() => {
+  const f = document.querySelector('form');
+  const filled = new Map();
+  const detect = () => Promise.resolve().then(() => {
+    f.querySelector('button').disabled = !Array.from(f.querySelectorAll('input')).every((i) => filled.get(i)); });
+  f.addEventListener('input', (e) => { filled.set(e.target, e.target.value !== ''); detect(); });
+  setTimeout(detect, 0);
+  Promise.resolve('control-zone').then(() => {});
+  (async () => 'control-then')().then(() => {});
+  setTimeout(() => {}, 0, 'control-timer');
+})();`
+
 func (s *site) handler() http.Handler {
 	mux := http.NewServeMux()
 	html := func(w http.ResponseWriter, body string) {
@@ -151,6 +225,22 @@ func (s *site) handler() http.Handler {
 		}
 		html(w, page("Example login", `<p role="alert">Wrong e-mail or password.</p><form action="/login"
 		  method="post">`+loginForm+`</form>`))
+	})
+	// A login whose password step is answered by a challenge ("verify you are human"): a widget's empty box around a
+	// challenge provider's response field, drawn by the page (no provider's frame on a local page), and nothing asked.
+	mux.HandleFunc("GET /login-challenge", func(w http.ResponseWriter, _ *http.Request) {
+		html(w, page("Example login", `<form action="/login-challenge" method="post">`+loginForm+`</form>`))
+	})
+	mux.HandleFunc("POST /login-challenge", func(w http.ResponseWriter, r *http.Request) {
+		s.record(r)
+		html(w, page("Just a moment", `<h1>Verify you are human</h1><div id="widget" style="width:300px;height:65px;
+		  border:1px solid #ccc"><input type="hidden" name="cf-turnstile-response"></div>`))
+	})
+	// The login form of an Angular-like page under a zone.js-style patch, posting to /login.
+	mux.HandleFunc("GET /zone", func(w http.ResponseWriter, _ *http.Request) {
+		html(w, page("Example login", `<h1>Sign in</h1><form action="/login" method="post"><input name="u"
+		  autocomplete="username"><input name="p" type="password"><button type="submit" disabled>Sign in</button>
+		  </form><script>`+zoneScript+"\n"+zoneApp+`</script>`))
 	})
 	mux.HandleFunc("GET /bank", func(w http.ResponseWriter, _ *http.Request) {
 		html(w, page("Example bank", `<div id="app"><form id="step1"><input id="login" autocomplete="off">

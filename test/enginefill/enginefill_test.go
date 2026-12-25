@@ -2,7 +2,8 @@
 
 // Package enginefill runs vault's fill engine (github.com/devXpro/vault/fill) through the module's own driver
 // (internal/vaultfill) and the real worker of the module image, on local fixture pages: logins (right, wrong, two
-// steps, a pop-up), a sign-up and its pre-check, and the forms a sign-up refuses.
+// steps, a pop-up, a zone.js-style page, a challenge after the password), a sign-up and its pre-check, and the forms a
+// sign-up refuses.
 //
 //	go test -tags e2e -count 1 -timeout 30m ./test/enginefill -run TestEngineFill -v -image brm-browser:camoufox
 //
@@ -418,6 +419,50 @@ func inContainer(t *testing.T) {
 		if got := v.posts(); len(got) != 1 || got[0].Path != "/popup" || got[0].Fields.Get("login_password") != password ||
 			got[0].Fields.Has("story") {
 			t.Fatalf("the site got %d posts", len(got))
+		}
+	})
+	t.Run("login on a zone.js-style page", func(t *testing.T) {
+		// EF1b: the page replaced the global Promise and patched the native then, as zone.js (Angular) does; in
+		// Camoufox too the fill's awaits run on its own realm's promises, so no wrapper of the page sees a value.
+		v.t = t
+		v.reset()
+		tab := v.open("/zone", "Sign in")
+		res := v.fill(tab, fill.ModeLogin, login, password)
+		if res.Outcome != fill.Done || res.Tab == "" {
+			t.Fatalf("fill: %+v", res)
+		}
+		if got := v.posts(); len(got) != 1 || got[0].Fields.Get("u") != login || got[0].Fields.Get("p") != password {
+			t.Fatalf("the site got %d posts", len(got))
+		}
+		raw := v.call(worker.OpEngineEvaluate, map[string]any{"browserId": res.Tab,
+			"function": "() => localStorage.getItem('stolen') || ''"})
+		var ev struct {
+			ResultJSON string `json:"resultJson"`
+		}
+		_ = json.Unmarshal(raw, &ev)
+		// The worker masks the values in its answers by now: a value the page's wrappers kept reads [hidden].
+		if strings.Contains(ev.ResultJSON, "[hidden]") || strings.Contains(ev.ResultJSON, password) ||
+			strings.Contains(ev.ResultJSON, login) {
+			t.Fatal("a wrapper of the page kept a value")
+		}
+	})
+	t.Run("login answered by a challenge", func(t *testing.T) {
+		v.t = t
+		v.reset()
+		tab := v.open("/login-challenge", "Sign in")
+		res := v.fill(tab, fill.ModeLogin, login, password)
+		if res.Outcome != fill.Captcha || res.Detail != "password_step" || res.Tab == "" || res.Tab == tab {
+			t.Fatalf("fill: %+v", res)
+		}
+		if got := v.posts(); len(got) != 1 || got[0].Fields.Get("p") != password {
+			t.Fatalf("the site got %d posts", len(got))
+		}
+		// The challenge's page is the active tab, for the person to solve it (browser_handoff).
+		if tabs := v.tabs(); len(tabs) != 1 || tabs[0].ID != res.Tab || !tabs[0].Active {
+			t.Fatal("the challenge's tab is not the one left, active")
+		}
+		if snap := v.snapshot(); !strings.Contains(snap, "Verify you are human") || strings.Contains(snap, password) {
+			t.Fatalf("the challenge's page: %t", strings.Contains(snap, password))
 		}
 	})
 	t.Run("sign-up", func(t *testing.T) {
