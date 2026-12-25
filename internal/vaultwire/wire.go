@@ -1,10 +1,10 @@
 // Package vaultwire holds the formats of Vault's receiver API (vault docs/PROTOCOL.md §8) that the module's receivers
 // speak: the signed body, the payload of every op, the events of a poll and the answers.
 //
-// It is a copy of github.com/devXpro/vault internal/wire at 475d95d (vault branch browser/sealed-receiver, which adds
-// ModeSealed, §8.10; MIT, the same authors), which vault keeps internal. Nothing is changed but this comment: the v1.0
-// pairing (pair) and the re-pair types stay for completeness, the receivers here use pairing v2 in mode sealed and
-// never re-pair. wire_test.go pins the JSON shapes as vault's own test does.
+// It is a copy of github.com/devXpro/vault internal/wire at 3c9480b (vault branch vault-integration: sign-ups, v1.4;
+// MIT, the same authors), which vault keeps internal. Nothing is changed but this comment: the v1.0 pairing (pair) and
+// the re-pair types stay for completeness, the receivers here use pairing v2 in mode sealed and never re-pair.
+// wire_test.go pins the JSON shapes as vault's own test does.
 package vaultwire
 
 import (
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/devXpro/family-hub/pkg/contract/confirm"
 )
@@ -88,6 +89,25 @@ const (
 	OutcomeLoginRejected = "login_rejected"
 	// v1.1.1: a login-only step was sent and the site moved on without asking for a password or a code.
 	OutcomeLoginSent = "login_sent"
+	// v1.4: a sign-up's outcomes (§9.6 "Sign-up mode"): the form was sent and its password fields are gone; the form
+	// was sent (or may have been) and is still there; no sign-up form a fill may take; the form's login field holds
+	// another login; the password does not fit the field's minlength, maxlength or pattern.
+	OutcomeSignedUp      = "signed_up"
+	OutcomeSignupUnclear = "signup_unclear"
+	OutcomeNoSignupForm  = "no_signup_form"
+	OutcomeLoginMismatch = "login_mismatch"
+	OutcomePasswordRules = "password_rules"
+)
+
+// ModeSignup is the mode of a sign-up request (v1.4, §8.5, §8.6): key_needed carries it, and a receiver that pre-checked
+// the sign-up's tab echoes it in its key. A login has no mode.
+const ModeSignup = "signup"
+
+// Limits of Rules (§8.6): the lengths are the field's attributes as numbers, the texts at most MaxRuleText bytes of
+// valid UTF-8.
+const (
+	MaxRuleLength = 4096
+	MaxRuleText   = 512
 )
 
 // Limits.
@@ -168,6 +188,12 @@ type Event struct {
 	Envelope string `json:"envelope,omitempty"`
 	// Target is the request's target in key_needed (the receiver may name it on the confirmation: Key.Label).
 	Target string `json:"target,omitempty"`
+	// Mode, Site and Login (v1.4) are set in the key_needed of a sign-up only: ModeSignup, the origin the phone binds
+	// into the new login (e.g. "https://example.com") and the login of the new account. They are vault's texts, not the
+	// phone's: the receiver uses them for the pre-check only and checks the envelope again at fill.
+	Mode  string `json:"mode,omitempty"`
+	Site  string `json:"site,omitempty"`
+	Login string `json:"login,omitempty"`
 }
 
 // PollAnswer is poll's answer.
@@ -188,6 +214,28 @@ type Key struct {
 	// Label names the target for the person (LabelSyntax), "" when the receiver knows no name for it: for a Paseo tab,
 	// the title of the agent the vault_target tool made the target for. vault shows it on the confirmation.
 	Label string `json:"label,omitempty"`
+	// Mode (v1.4) echoes key_needed's mode: ModeSignup when the receiver pre-checked the sign-up's tab, absent for a
+	// login. A receiver that publishes a sign-up's key without it predates sign-ups (receiver_outdated).
+	Mode string `json:"mode,omitempty"`
+	// Rules (v1.4, sign-up only) are the constraints of the sign-up form's new-password field. They are in the signed
+	// body of the call, not in the key statement.
+	Rules *Rules `json:"rules,omitempty"`
+}
+
+// Rules are the constraints the receiver read from the sign-up form's new-password field: never a value.
+type Rules struct {
+	MinLength     int    `json:"min_length,omitempty"`     // the field's minlength, 0 none
+	MaxLength     int    `json:"max_length,omitempty"`     // the field's maxlength, 0 none
+	Pattern       string `json:"pattern,omitempty"`        // the field's pattern attribute
+	PasswordRules string `json:"password_rules,omitempty"` // the field's passwordrules attribute
+}
+
+// Valid reports whether the rules keep the limits of §8.6: lengths 0 to MaxRuleLength, texts at most MaxRuleText bytes
+// of valid UTF-8.
+func (r Rules) Valid() bool {
+	return r.MinLength >= 0 && r.MinLength <= MaxRuleLength && r.MaxLength >= 0 && r.MaxLength <= MaxRuleLength &&
+		len(r.Pattern) <= MaxRuleText && utf8.ValidString(r.Pattern) &&
+		len(r.PasswordRules) <= MaxRuleText && utf8.ValidString(r.PasswordRules)
 }
 
 // Report is the payload of report.
@@ -255,7 +303,8 @@ type PairWaitAnswer struct {
 }
 
 // PairCodeSyntax is a pairing code as sent: the 16 base32 characters of the identity key's fingerprint
-// (confirm.Fingerprint) without spaces. People may type it with spaces, dashes or in lower case: NormCode first.
+// (confirm.Fingerprint) without spaces. People may type it with spaces, dashes, in lower case or with 0 and 1 for O
+// and I: NormCode first.
 var PairCodeSyntax = regexp.MustCompile(`^[A-Z2-7]{16}$`)
 
 // TabSyntax is Report.Tab's syntax.
@@ -366,9 +415,10 @@ func VerifyBody(pub []byte, op string, b Body) error {
 // PairCode is the pairing code of an identity key (65-byte point): its confirm.Fingerprint without spaces.
 func PairCode(fingerprint string) string { return strings.ReplaceAll(fingerprint, " ", "") }
 
-// NormCode normalises a code a person typed or scanned: spaces and dashes dropped, upper case. The result may still
-// fail PairCodeSyntax.
+// NormCode normalises a code a person typed or scanned: spaces and dashes dropped, upper case, and the digits 0 and 1
+// read as the letters O and I. A code is base32 (A-Z, 2-7), which has neither digit, and a person easily types one
+// for the letter; a generated code never changes. The result may still fail PairCodeSyntax.
 func NormCode(s string) string {
 	s = strings.NewReplacer(" ", "", "-", "", "\t", "", "\n", "", "\r", "").Replace(s)
-	return strings.ToUpper(s)
+	return strings.NewReplacer("0", "O", "1", "I").Replace(strings.ToUpper(s))
 }
