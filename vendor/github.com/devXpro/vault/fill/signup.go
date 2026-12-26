@@ -228,6 +228,9 @@ func signupSlot(st roundState) (res Result, ok, final bool) {
 // account page decide early (EF3); a field of the agent's part marked invalid beside a password field is field_error
 // once the page moved or at the end, beside a challenge too. It never ends a sign-up with a login's outcome.
 //
+// EF7 (bench F36): a bare answer document after the send (JSON or text, not a page) is signup_unclear/raw_answer, never
+// signed_up.
+//
 // EF6: the form shown again with every field empty, the agent's e-mail too, and no error is form_reset (bench F28:
 // sites that make the account and empty the form without a word; still unclear, as a wrong signed_up costs more), and
 // a form as the fill left it that nothing answered (no navigation, no request, no error) is no_effect at the end
@@ -280,6 +283,10 @@ func decideSignup(r reading, same int, early bool) (Result, bool) {
 		return result(SignupUnclear, "no_effect"), true
 	case r.Pw:
 		return unclear("form_stays")
+	case r.Bd:
+		// EF7 (bench F36): the send led to a bare answer, not a page (a JSON or text document: "Forbidden",
+		// "success": false): never signed_up, whatever it says; the record stays.
+		return result(SignupUnclear, "raw_answer"), true
 	case r.Otp:
 		return result(SignedUp, "code"), true
 	case r.Nx:
@@ -316,7 +323,9 @@ func (j *job) finishSignup(ctx context.Context, res *Result) {
 	if !cleared {
 		cleared = j.clear(cctx) // once more: a hiccup should not cost the caller its tab
 	}
-	closeTab := !cleared
+	// EF7 (SR-D I3): a bare answer document (raw_answer) is closed too: such a page may echo the posted fields, and
+	// nothing on it is worth the agent's look.
+	closeTab := !cleared || res.Outcome == SignupUnclear && res.Detail == "raw_answer"
 	if cleared && j.touched {
 		if carries, ok := j.urlCarriesValue(cctx); ok && carries {
 			j.log.Warn("fill: the URL of the caller's sign-up tab carries a value; closed", "detail", "form_method")

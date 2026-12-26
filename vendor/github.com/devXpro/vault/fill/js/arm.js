@@ -543,23 +543,59 @@
   // does not hold back): any entry that arrives counts, also one of a request that began before the send. When the
   // page's PerformanceObserver is not native, or observing fails, <mark>-q is true at once: no observer means "a
   // request may have gone out", never "none". A native submission sets it too.
+  //
+  // EF7 (bench F34): and what tells a challenge that came up after the send: <mark>-j, how many frames of a challenge
+  // provider the documents held at the send (by their address only); <mark>-k, false until a request to a challenge
+  // provider completes after the send (the same observers), then true.
+  const PROVIDER = new RegExp('^https://(?:(?:www\\.google\\.com|www\\.recaptcha\\.net|recaptcha\\.google\\.com)' +
+    '/recaptcha/|(?:[a-z0-9-]+\\.)?hcaptcha\\.com/|challenges\\.cloudflare\\.com/|' +
+    '(?:[a-z0-9-]+\\.)?(?:arkoselabs|funcaptcha)\\.com/)', 'i');
+  const providerFrames = () => {
+    let n = 0;
+    const walk = (w, depth) => {
+      let d = null;
+      try { d = w.document; } catch (e) { d = null; }
+      if (!d) return;
+      Array.from(d.querySelectorAll('iframe')).forEach((f) => {
+        try { if (PROVIDER.test(new URL(f.getAttribute('src') || '', d.baseURI).href)) n++; } catch (e) { /* none */ }
+      });
+      for (let i = 0; depth < 3 && i < w.frames.length; i++) walk(w.frames[i], depth + 1);
+    };
+    walk(win.top, 0);
+    return n;
+  };
   const seen = () => { try { win.top[CFG.m + '-q'] = true; } catch (e) { /* ignore */ } };
   const stamp = (n, login) => {
     try { win.top[CFG.m] = win.top.location.href; } catch (e) { /* ignore */ }
     try {
+      // The frames are counted first: when that throws, <mark>-q is never set to false and so never claims "no request"
+      // (EF7, SR-D I1).
+      const frames = providerFrames();
       win.top[CFG.m + '-n'] = n;
       if (login) {
         win.top[CFG.m + '-f'] = ['id', 'name', 'type', 'autocomplete'].map((a) => getA(login, a) || '').join('\n');
       }
+      win.top[CFG.m + '-j'] = frames;
+      win.top[CFG.m + '-k'] = false;
       win.top[CFG.m + '-q'] = false;
-    } catch (e) { return; }
+    } catch (e) { seen(); return; }
     const wins = win === win.top ? [win] : [win, win.top];
     for (let i = 0; i < wins.length; i++) {
       try {
         const PO = wins[i].PerformanceObserver;
         if (!native(PO)) { seen(); continue; }
         const o = new PO((list) => {
-          try { if (list.getEntries().length > 0) { seen(); o.disconnect(); } } catch (e) { seen(); }
+          try {
+            const es = list.getEntries();
+            if (es.length > 0) seen();
+            for (let j = 0; j < es.length; j++) {
+              if (PROVIDER.test(String(es[j].name))) {
+                win.top[CFG.m + '-k'] = true;
+                o.disconnect();
+                return;
+              }
+            }
+          } catch (e) { seen(); }
         });
         o.observe({ __proto__: null, type: 'resource' });
       } catch (e) {
