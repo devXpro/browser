@@ -400,8 +400,9 @@ func validEgressHost(h string) bool {
 }
 
 // validateExports checks the manifest's exports: only with a tab and forms, 1..MaxExports of them, ids like form ids,
-// kind ExportPassword, 1..ExportMaxForms distinct forms of the manifest, and in each of them the url a text field, the
-// username (when given) a text field or one sealed to the device, the password a field sealed to the device.
+// kind ExportPassword, url, username and password three different fields, 1..ExportMaxForms distinct forms of the
+// manifest, and in each of them the url a text field, the username (when given) a text field or one sealed to the
+// device, the password a field sealed to the device.
 func validateExports(ps *problems, m Manifest) {
 	if m.Exports == nil {
 		return
@@ -422,6 +423,14 @@ func validateExports(ps *problems, m Manifest) {
 		}
 		if e.Kind != ExportPassword {
 			ps.add("export.kind", field+".kind", "must be %q", ExportPassword)
+		}
+		// Three different fields: a username or url that names the password would move it into a field that is not
+		// secret (the app refuses such a mapping too).
+		if e.Username != "" && (e.Username == e.URL || e.Username == e.Password) {
+			ps.add("export.field", field+".username", "must name a field other than url and password")
+		}
+		if e.URL != "" && e.URL == e.Password {
+			ps.add("export.field", field+".url", "must name a field other than password")
 		}
 		if len(e.Forms) < 1 || len(e.Forms) > ExportMaxForms {
 			ps.add("export.forms", field+".forms", "must name 1-%d forms, got %d", ExportMaxForms, len(e.Forms))

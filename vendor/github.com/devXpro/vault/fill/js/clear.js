@@ -6,7 +6,13 @@
   // removes the copies a page keeps in attributes, from empty fields too: the value attribute (React mirrors a
   // controlled input's value there) and every data-* attribute but the mark (input-mask helpers keep the previous
   // value there). Returns how many fields it emptied or stripped.
+  // First it sets the cancel mark (v1.4, EF4): the property <mark>-c of the top window. A fill function of this fill
+  // that is still running (vaultd stopped waiting for it: a busy page, a failed call) checks it before it decrypts,
+  // fills a field or sends, and then empties what it filled and stops.
   const CFG = __VAULTD_CFG__;
+  if (CFG.m) {
+    try { window[CFG.m + '-c'] = true; } catch (e) { /* ignore */ }
+  }
   const secretName = /pass|pwd|secret/i;
   let n = 0;
   const scan = (w, depth) => {

@@ -291,7 +291,8 @@ type Export struct {
 	Forms []string `yaml:"forms" json:"forms"`
 	// URL is a FieldText field of each of them: one or more addresses of the credential, split on spaces and commas.
 	URL string `yaml:"url" json:"url"`
-	// Username is optional: a FieldText field, or a FieldSealed field sealed to the device, of each of them.
+	// Username is optional: a FieldText field, or a FieldSealed field sealed to the device, of each of them; never
+	// the URL's or the Password's field.
 	Username string `yaml:"username,omitempty" json:"username,omitempty"`
 	// Password is a FieldSealed field sealed to the device of each of them.
 	Password string `yaml:"password" json:"password"`

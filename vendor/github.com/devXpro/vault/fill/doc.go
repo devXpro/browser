@@ -23,6 +23,10 @@
 //     empties every field the fill filled and every password field of the tab (twice when the first run fails); a
 //     tab that could not be emptied, or whose URL carries the password, is never handed over (a sign-up's caller tab
 //     is then closed). Fields are the caller's: it wipes them after Fill returns.
+//   - No value reaches a field, and no form is sent, after the engine stopped waiting for a round (EF4): arm.js gets
+//     the round's deadline (pageTime) and checks it, and the cancel mark clear.js sets, before it decrypts, before each
+//     field and right before it sends; the engine waits for the round's result until that deadline has passed, and
+//     a tab the upload may have reached is cleared (the mark set) before the fill returns, whenever it stopped waiting.
 //   - It logs codes only (outcomes, details, error kinds), never a value, a URL or page text.
 //   - One attempt: a form is sent at most once per round, at most two rounds (a login step, then a password step);
 //     a sign-up is one round.
