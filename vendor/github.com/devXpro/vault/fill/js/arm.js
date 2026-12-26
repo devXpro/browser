@@ -584,10 +584,11 @@
   // The round's deadline and the cancel mark (EF4, the header). end is set when the round is armed. late() names the
   // one that has passed ("deadline", "cancelled"), "" while neither; a clock that fails or gives no number counts as
   // passed. onTime() throws LATE when one has: the change handler then empties what it filled and records "late".
-  // SR-C L3: it throws GONE when the pristine frame serves and the page removed it (an iframe blocker): the frame's
-  // realm is detached, and what of it still works there (its crypto's promises, its events) is not something to send
-  // with; the change handler then empties what it filled and records error/page_builtins, nothing sent. Its connected
-  // state is read with the frame realm's own isConnected getter (connected, above).
+  // SR-C L3: it throws GONE when the pristine frame serves and the page removed it (an iframe blocker): a stop on the
+  // safe side (SR-D I4: in Chromium a removed frame's builtins mostly still work), so that the fill never goes on with
+  // a detached realm; the change handler then empties what it filled and records error/page_builtins, nothing sent.
+  // Its connected state is read with the frame realm's own isConnected getter (connected, above): the element, not
+  // the realm (a frame removed and put back reads connected again).
   let end = Infinity;
   const LATE = { __proto__: null };
   const GONE = { __proto__: null };
@@ -651,9 +652,9 @@
   // or "new-password"), a form with neither (3) is sent by the one control outside it, in the nearest of its 5
   // ancestors that holds one, that belongs to no other form and reads as a sign-up (kind 5: a forum's "Sign Up" below
   // its form, EF2 F12; a submit control its form attribute ties to the form is kind 1); none when there are several,
-  // or when a control tied to the form reads as a log-in; when none reads as a sign-up, the one control of the form's
-  // parent that the rules let count (EF6, bench F27: a step's "Next" beside "Back"). In 1, a submit control inside a
-  // label (a consent box's "More..." button, which has no type) counts only when no other one does (EF6).
+  // or when a control tied to the form reads as a log-in (a control beside the form that reads as nothing is never
+  // taken: SR-D M1, it may close the panel or pay). In 1, a submit control inside a label (a consent box's "More..."
+  // button, which has no type) counts only when no other one does (EF6).
   const pick = (list) => list.find((b) => shown(b) && enabled(b)) || list.find(shown) || null;
   const ctlWords = (b) => {
     const out = [words(b.textContent), words(b.getAttribute('aria-label')), words(b.getAttribute('title'))];
@@ -686,24 +687,18 @@
       if (b) return { form: f.form, button: b, kind: 1 };
       if (btns.length === 1) return { form: f.form, button: btns[0], kind: 2 };
       if (su && SIGNUP && btns.length === 0 && isPassword(f) && (codeSignup(f) || tokens(f).includes('new-password'))) {
-        const tied = (x) => ({ form: f.form, button: x, kind: x.form === f.form && x.matches(SUBMITS) ? 1 : 5 });
-        // EF6 (bench F27): when no control around reads as a sign-up, the one control beside the form itself (in its
-        // parent) that passes the rules above (a step's "Next" beside "Back", whose page does nothing with the form's
-        // own submission, which requestSubmit made).
-        let beside = null;
         let n = f.form.parentElement;
         for (let i = 0; n && i < 5; i++, n = n.parentElement) {
           const near = Array.from(n.querySelectorAll('button:not([type="reset"]), input[type="button"], ' +
             'input[type="submit"], [role="button"]')).filter((x) => !f.form.contains(x) && shown(x));
           // A log-in control of this form (its form attribute names it) says it is a login form.
-          if (near.some((x) => x.form === f.form && reads(RX.triggerText, ctlWords(x)))) { beside = null; break; }
-          const mine = near.filter((x) => (!x.form || x.form === f.form) && go(x));
-          const out = mine.filter((x) => reads(RX.signup, ctlWords(x)));
-          if (i === 0 && mine.length === 1) beside = mine[0];
-          if (out.length === 1) return tied(out[0]);
-          if (out.length > 1) { beside = null; break; }
+          if (near.some((x) => x.form === f.form && reads(RX.triggerText, ctlWords(x)))) break;
+          const out = near.filter((x) => (!x.form || x.form === f.form) && go(x) && reads(RX.signup, ctlWords(x)));
+          if (out.length === 1) {
+            return { form: f.form, button: out[0], kind: out[0].form === f.form && out[0].matches(SUBMITS) ? 1 : 5 };
+          }
+          if (out.length > 1) break;
         }
-        if (beside) return tied(beside);
       }
       return { form: f.form, button: null, kind: 3 };
     }
@@ -1181,8 +1176,9 @@
       let pw = null;
       let login = null;
       let pws = []; // the password fields filled
-      // What each field was filled with, for the one refill below (EF6); emptied in the finally.
-      const given = new Map();
+      // What each field was filled with, for the one refill below (EF6), by its index in set: a table without a
+      // prototype, never a Map, whose methods are the page's (SR-D L2); overwritten in the finally.
+      const given = { __proto__: null };
       if (SIGNUP) {
         // The sign-up rule once more, now that the values exist: the page may have changed since the arm.
         const g = signupForm();
@@ -1198,8 +1194,8 @@
         if (lf.fill) {
           named(lf.f, 'Login');
           await fill(lf.f, us);
+          given[set.length] = us;
           set.push(lf.f);
-          given.set(lf.f, us);
           l = true;
           login = lf.f;
         }
@@ -1210,8 +1206,8 @@
           if (!visible(f)) { wipe(); put('not_accepted', { d: 'field_disabled', l, p }); return; }
           named(f, i === 0 ? 'Password' : 'Repeat password');
           await fill(f, pvs);
+          given[set.length] = pvs;
           set.push(f);
-          given.set(f, pvs);
           pws.push(f);
           p = true;
         }
@@ -1226,16 +1222,16 @@
           named(login, 'Login');
           const lv = A(B.decode, dec, [b64(u)]);
           await fill(login, lv);
+          given[set.length] = lv;
           set.push(login);
-          given.set(login, lv);
           l = true;
         }
         if (pw) {
           named(pw, 'Password');
           const v = A(B.decode, dec, [b64(pv)]);
           await fill(pw, v);
+          given[set.length] = v;
           set.push(pw);
-          given.set(pw, v);
           pws = [pw];
           p = true;
         }
@@ -1256,12 +1252,16 @@
       // password field that holds a value of another length than the one filled (a script that cut or changed it:
       // the site would keep another password than the record) did not take it either (EF6). Lengths and emptiness
       // only: no value is read out of a field.
-      const held = (f) => {
+      const held = (i) => {
+        const f = set[i];
         if (!f.isConnected) return false;
         const now = getV(f);
-        return now !== '' && (!isPassword(f) || now.length === given.get(f).length);
+        return now !== '' && (!isPassword(f) || now.length === given[i].length);
       };
-      const took = () => set.every(held);
+      const took = () => {
+        for (let i = 0; i < set.length; i++) if (!held(i)) return false;
+        return true;
+      };
       // EF6 (bench F27): a framework that reset a field (a late mount, a re-render from its own state) gets the value
       // once more, the same paste imitation, into each field still in the page that lost it, and the gap again. The
       // one refill of the round: a field still empty or changed after it is not_accepted/value_reset, nothing sent.
@@ -1270,7 +1270,7 @@
         if (took()) return true;
         if (refilled || !set.every((f) => f.isConnected && visible(f))) return false;
         refilled = true;
-        for (let i = 0; i < set.length; i++) if (!held(set[i])) await fill(set[i], given.get(set[i]));
+        for (let i = 0; i < set.length; i++) if (!held(i)) await fill(set[i], given[i]);
         await wait(rnd(600, 900));
         return took();
       };
@@ -1318,7 +1318,10 @@
           if (now.ok && !now.get) { natively = true; seen(); return; }
           A(B.preventDefault, e, []);
           wipe();
-          put(now.ok ? 'no_submit' : 'wrong_site', { d: now.ok ? 'form_method' : 'form_action', l, p });
+          // SR-D L3: the page's own submit handlers ran before this listener and may have sent the form (a fetch that
+          // never prevents the default): a sign-up says so (submitted, with the detail), never "nothing sent".
+          const d = now.ok ? 'form_method' : 'form_action';
+          put(SIGNUP ? 'submitted' : now.ok ? 'no_submit' : 'wrong_site', { d, l, p });
         };
         A(B.listen, win, ['submit', last]);
         stamp(set.length, l ? login : null);
@@ -1352,7 +1355,9 @@
       await null;
       if (p && !natively && pws.some((f) => !isPassword(f))) {
         wipe();
-        put('not_accepted', { d: 'wrong_control', l, p });
+        // A sign-up's control was clicked and the page's handlers ran (a wizard that sent the form and reuses the
+        // field for its next step): submitted, with the detail, never "nothing sent" (SR-D L3).
+        put(SIGNUP ? 'submitted' : 'not_accepted', { d: 'wrong_control', l, p });
       }
     } catch (e) {
       wipe();
@@ -1363,8 +1368,8 @@
       else if (SIGNUP && clicked) put('submitted', { l, p, d: 'page_error' });
       else put('error');
     } finally {
+      for (let i = 0; i < set.length; i++) given[i] = '';
       set.length = 0;
-      given.clear();
     }
   }, { once: true }]);
   put('armed');

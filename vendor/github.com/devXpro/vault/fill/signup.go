@@ -184,6 +184,12 @@ func (j *job) signupRound(ctx context.Context) (Result, bool) {
 func signupSlot(st roundState) (res Result, ok, final bool) {
 	switch st.S {
 	case "submitted", "none":
+		if st.S == "submitted" && (st.D == "wrong_control" || st.D == "form_method" || st.D == "form_action") {
+			// SR-D L3: the control was clicked and the page's own handlers ran before the page function stopped the
+			// form (a toggle's type change, a GET or off-site submission it prevented): the form may have gone out, so
+			// signup_unclear with that detail, the record kept; the fields were emptied, so there is nothing to watch.
+			return result(SignupUnclear, st.D), false, true
+		}
 		return Result{}, true, true
 	case "late":
 		// EF4: the page function outlived its deadline (or the clear's cancel mark): it emptied what it filled and sent

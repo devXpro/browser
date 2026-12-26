@@ -27,7 +27,8 @@
   //        that its challenge refused the send: a shown element marked as an error message (role alert, aria-live
   //        assertive, or a class or id that reads as an error, a danger, an invalid value or a validation) that holds
   //        no link, control or frame and whose text, at most 300 characters, names a challenge as a whole word
-  //        (captcha, reCAPTCHA, hCaptcha, капча, robot, robotem, робот; never "роботи" or "roboty", works: SR-C L4):
+  //        (captcha, reCAPTCHA, hCaptcha, капча, robot, robotem, Roboter, робот; never "роботи" or "roboty", works:
+  //        SR-C L4, SR-D I3):
   //        "there was an error validating recaptcha" beside a form that only an invisible
   //        challenge's badge guards (a notice that the site is protected by one carries links, a cookie banner its
   //        buttons).
@@ -161,7 +162,7 @@
   const MESSAGES = '[role="alert"], [aria-live="assertive"], [class*="error" i], [class*="danger" i], ' +
     '[class*="invalid" i], [class*="validation" i], [id*="error" i]';
   // As whole words, as js/words.json compares them (SR-C L4: "технічні роботи", "roboty serwisowe" are works).
-  const challengeWords = new RegExp('(?<![\\p{L}\\p{N}])(?:(?:re|h)?captchas?|капч\\p{L}*|robot(?:em|s)?|робот(?:ом)?)' +
+  const challengeWords = new RegExp('(?<![\\p{L}\\p{N}])(?:(?:re|h)?captchas?|капч\\p{L}*|robot(?:em|er|s)?|робот(?:ом)?)' +
     '(?![\\p{L}\\p{N}])', 'iu');
   const refusal = (w, doc) => Array.from(doc.querySelectorAll(MESSAGES)).some((e) => {
     if (e.closest('.grecaptcha-badge, script, style, template')) return false;
