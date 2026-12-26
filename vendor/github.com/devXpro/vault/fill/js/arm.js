@@ -8,9 +8,10 @@
   // The round's deadline (v1.4, EF4): t, in ms from the arm (none without it; vaultd always passes it). vaultd waits
   // for the slot until it has passed; its clear (clear.js) sets the cancel mark, the property <m>-c of the top window,
   // when it stops waiting earlier. Before it decrypts, before it fills each field (and again right before the value
-  // goes in) and right before it sends, the change handler checks both by the clock taken below (Date.now); when either
-  // has passed it empties what it filled, records "late" (detail deadline or cancelled) and stops: a page whose busy
-  // thread held it past vaultd's wait never gets a value or a submission after vaultd reported the round.
+  // goes in) and right before it sends, the change handler checks both by the clock taken below (Date.now, else
+  // performance.now, EF5); when either has passed it empties what it filled, records "late" (detail deadline or
+  // cancelled) and stops: a page whose busy thread held it past vaultd's wait never gets a value or a submission after
+  // vaultd reported the round.
   //
   // It runs in the page's main world: a login in a tab vaultd opened itself (no agent script ever ran in it), a sign-up
   // in the agent's own tab (below; docs/THREATS.md 4.20). The builtins it
@@ -19,8 +20,9 @@
   // pristine realm instead, the value path's too (v1.4, EF1), so that the fill never calls page code with a value;
   // without a pristine realm such a replacement refuses the fill. A page script that ran first could still fake the
   // realm (docs/THREATS.md 4.2).
-  // They are called through the Reflect.apply taken here, never through a method looked up later, so a replacement
-  // made after this point (Function.prototype.call, TextDecoder.prototype.decode, the value setter) is never used.
+  // They are called through the Reflect.apply taken here (the pristine realm's when the page's is no twin of it, EF5),
+  // never through a method looked up later, so a replacement made after this point (Function.prototype.call,
+  // TextDecoder.prototype.decode, the value setter) is never used.
   // The page's global Promise and its then are never used (v1.4, EF1b): the awaits run on this function realm's own
   // promises (below), so a page that replaced them (zone.js, which Angular loads) is filled like any other.
   //
@@ -189,16 +191,19 @@
     if (SIGNUP) toSignupDoc(window);
     else toFormDoc(window);
   }
-  const A = win.Reflect.apply;
-  const gopd = win.Object.getOwnPropertyDescriptor;
-  // Native code reads "function name() { [native code] }", as the given Function.prototype.toString (judge) prints it.
-  // Compared character by character (whitespace aside), so that no page builtin (a RegExp or String method) decides it.
+  // Every call (A) and descriptor lookup (gopd) goes through these two: the page's own, else, once the pristine realm
+  // below stands and the page's are no twins of its own (a Proxy, a bound function: EF5, R1 R-b), the frame's.
+  let A = win.Reflect.apply;
+  let gopd = win.Object.getOwnPropertyDescriptor;
+  // Native code reads "function name() { [native code] }", as the given Function.prototype.toString (judge) prints it,
+  // called through ap (A by default). Compared character by character (whitespace aside), so that no page builtin (a
+  // RegExp or String method) decides it.
   const HEAD = 'function';
   const TAIL = '(){[nativecode]}';
-  const nativeBy = (judge, f) => {
+  const nativeBy = (judge, f, ap = A) => {
     try {
       if (typeof f !== 'function') return false;
-      const s = A(judge, f, []);
+      const s = ap(judge, f, []);
       if (typeof s !== 'string') return false;
       let t = '';
       for (let i = 0; i < s.length; i++) {
@@ -216,75 +221,127 @@
     }
   };
   // The pristine realm (docs/THREATS.md "Page builtins"): a hidden about:blank frame made here, in this task, so that
-  // no page script runs between its creation and the reads below. Its Function.prototype.toString judges every builtin:
-  // the page's own one may be a wrapper that prints other wrappers as native code (an error-monitoring SDK does).
-  // The frame counts only when it is a real, fresh child of win: the page's builtins that make it (createElement and
-  // appendChild, or insertAdjacentHTML and the lastElementChild getter; the contentWindow getter; and Reflect.apply and
-  // getOwnPropertyDescriptor, which every call and lookup here goes through) are native by its judge and print the same
-  // text as the frame's own (a Proxy or a bound function prints no name), it is win's indexed child (an index of a
-  // WindowProxy cannot be redefined by a script), its frameElement is the element made here, its document an empty
-  // about:blank, its realm not win's. The frame is made with createElement and appendChild, else (EF4, bench F19: a
-  // consent manager that blocks scripts and frames until consent wraps those two, and the other ways to make or add an
-  // element it knows of) parsed into place with insertAdjacentHTML; a frame that does not count is removed before the
-  // next way. Else (realm null) the check runs as before v1.1.8, judged by the page's toString. Only then is the frame
-  // marked, with its own setAttribute (the page's is no part of the realm and may be wrapped, EF1 F7): <mark>-p, which
-  // clear.js removes, aria-hidden and hidden.
+  // no page script runs between its creation and the reads below (but what the creating builtins and the frame's own
+  // load event run). Its Function.prototype.toString judges every builtin: the page's own one may be a wrapper that
+  // prints other wrappers as native code (an error-monitoring SDK does).
+  // The frame is proven off its own window (EF5, R1 R-b): that window is the one new child of win at an index below
+  // win's real number of children (an index there is the child's WindowProxy, which no script can redefine), read
+  // until the first value that is not a window (SR-C M1: past the real children win[i] is an ordinary lookup through
+  // win's prototype chain, which the page controls: an element named "1", a getter on Object.prototype; that last read
+  // may run such a getter, the only page code the proof can meet); the page's contentWindow getter, which a consent
+  // manager wraps to patch every new frame's realm, is never called. Its frameElement is the element made here, its
+  // parent win, its Function not win's, its document an empty about:blank without frames, all read off that window.
+  // Its own Reflect.apply then makes every call of the judgement. A page that knows this code can still fake the realm
+  // (docs/THREATS.md 4.2: a capturing load listener, or a documentElement getter that keeps the frame out of the
+  // document beside an index getter that hands out a forged window). The page's
+  // builtins that made it (createElement and appendChild, or insertAdjacentHTML and the lastElementChild getter, or
+  // createElement and the range's; and Reflect.apply and getOwnPropertyDescriptor) must be native by its judge, as in
+  // v1.4.0: a function of the page there is refused, a Proxy or a bound function (which print native code without a
+  // name) is not (EF4 asked for twins; that refused harmless hooks and stopped no page that knows this code, which can
+  // tamper with the new realm from a capturing load listener as well). When the page's Reflect.apply or
+  // getOwnPropertyDescriptor is no twin of the frame's, every later call and lookup goes through the frame's (A, gopd
+  // above), so that no page function is ever called with a value. The frame is made with createElement and
+  // appendChild, else (EF4, bench F19: a consent manager that blocks scripts and frames until consent wraps those two,
+  // and the other ways to make or add an element it knows of) parsed into place with insertAdjacentHTML, else (EF5:
+  // one that wraps every way to add a node it knows of, the parser's too) a range collapsed at the end of the root
+  // surrounds it; a frame that does not count is removed before the next way. Else (realm null) the check runs as
+  // before v1.1.8, judged by the page's toString. Only then is the frame marked, with its own setAttribute (the page's
+  // is no part of the realm and may be wrapped, EF1 F7): <mark>-p, which clear.js removes, aria-hidden and hidden.
   const PRISTINE = CFG.m + '-p';
   const realm = (() => {
-    const cw = (A(gopd, null, [win.HTMLIFrameElement.prototype, 'contentWindow']) || {}).get;
-    // One way: make() adds the frame and returns it with made(twin, iw), which tells whether the builtins it called are
-    // twins of the frame's own.
+    // win's children at their indices, in a table without a prototype (n: how many), up to the first value that is
+    // not a window (its own "window" is itself only on a WindowProxy, where it is unforgeable).
+    const children = () => {
+      const out = { __proto__: null, n: 0 };
+      for (let i = 0; i < 1000; i++) {
+        const w = win[i];
+        if (w === undefined || w === null || w.window !== w) break;
+        out[i] = w;
+        out.n = i + 1;
+      }
+      return out;
+    };
+    // One way: make() adds the frame and returns it with the page's builtins it called (used).
     const attempt = (make) => {
       let frame = null;
       try {
+        const old = children();
         const m = make();
         frame = m.frame;
-        const iw = A(cw, frame, []);
-        const T = iw.Function.prototype.toString;
-        let child = false;
-        for (let i = 0; i < 1000 && !child; i++) {
-          const w = win[i];
-          if (w === undefined) break;
-          child = w === iw;
+        const now = children();
+        let iw = null;
+        let added = 0;
+        for (let i = 0; i < now.n; i++) {
+          let had = false;
+          for (let j = 0; j < old.n && !had; j++) had = old[j] === now[i];
+          if (!had) {
+            iw = now[i];
+            added++;
+          }
         }
-        const d = iw.document;
-        const fresh = child && iw !== win && iw.Function !== win.Function && iw.parent === win &&
-          iw.frameElement === frame && iw.location.href === 'about:blank' && !!d.body && d.body.firstChild === null &&
-          iw.frames.length === 0;
-        const twin = (f, g) => nativeBy(T, f) && A(T, f, []) === A(T, g, []);
-        if (fresh && nativeBy(T, T) && twin(A, iw.Reflect.apply) && twin(gopd, iw.Object.getOwnPropertyDescriptor) &&
-          twin(cw, (A(gopd, null, [iw.HTMLIFrameElement.prototype, 'contentWindow']) || {}).get) &&
-          m.made(twin, iw)) {
-          const mark = iw.Element.prototype.setAttribute;
-          A(mark, frame, [PRISTINE, '']);
-          A(mark, frame, ['aria-hidden', 'true']);
-          A(mark, frame, ['hidden', '']);
-          return { iw, T, frame };
+        // Exactly one new child (none: the frame got no window; two: something else was added meanwhile).
+        if (added === 1) {
+          const iA = iw.Reflect.apply;
+          const iGopd = iw.Object.getOwnPropertyDescriptor;
+          const T = iw.Function.prototype.toString;
+          const d = iw.document;
+          const fresh = iw !== win && iw.Function !== win.Function && iw.parent === win && iw.frameElement === frame &&
+            iw.location.href === 'about:blank' && !!d.body && d.body.firstChild === null && iw.frames.length === 0;
+          const ok = (f) => nativeBy(T, f, iA);
+          const used = m.used;
+          let made = true;
+          for (let i = 0; i < used.length; i++) made = made && ok(used[i]);
+          if (fresh && ok(T) && ok(iA) && ok(iGopd) && ok(A) && ok(gopd) && made) {
+            const mark = iw.Element.prototype.setAttribute;
+            iA(mark, frame, [PRISTINE, '']);
+            iA(mark, frame, ['aria-hidden', 'true']);
+            iA(mark, frame, ['hidden', '']);
+            const twin = (f, g) => iA(T, f, []) === iA(T, g, []);
+            return { iw, T, frame, iA, iGopd, own: twin(A, iA) && twin(gopd, iGopd) };
+          }
         }
       } catch (e) { /* this way gives no pristine realm */ }
       try { if (frame) frame.remove(); } catch (e) { /* ignore */ }
       return null;
     };
-    const lastChild = (w) => (A(gopd, null, [w.Element.prototype, 'lastElementChild']) || {}).get;
     return attempt(() => {
       const make = win.Document.prototype.createElement;
       const add = win.Node.prototype.appendChild;
       const frame = A(make, doc, ['iframe']);
       frame.style.cssText = 'display:none !important'; // CSSOM: a CSP without unsafe-inline blocks only the attribute
       A(add, doc.documentElement, [frame]);
-      return { frame, made: (twin, iw) => twin(make, iw.Document.prototype.createElement) &&
-        twin(add, iw.Node.prototype.appendChild) };
+      return { frame, used: [make, add] };
     }) || attempt(() => {
       // Parsed as the root's last child (the body's context, as browsers parse for the root); hidden by its attribute
       // when a CSP blocks the style attribute. A page that enforces Trusted Types refuses the string: no realm.
       const put = win.Element.prototype.insertAdjacentHTML;
-      const last = lastChild(win);
+      const last = (A(gopd, null, [win.Element.prototype, 'lastElementChild']) || {}).get;
       A(put, doc.documentElement, ['beforeend', '<iframe hidden style="display:none !important"></iframe>']);
       const frame = A(last, doc.documentElement, []);
-      return { frame, made: (twin, iw) => twin(put, iw.Element.prototype.insertAdjacentHTML) &&
-        twin(last, lastChild(iw)) };
+      return { frame, used: [put, last] };
+    }) || attempt(() => {
+      // A range collapsed at the end of the root (the place appendChild gives) surrounds the frame: the DOM inserts it
+      // there itself, through no insertion method of the page.
+      const make = win.Document.prototype.createElement;
+      const range = win.Document.prototype.createRange;
+      const select = win.Range.prototype.selectNodeContents;
+      const collapse = win.Range.prototype.collapse;
+      const surround = win.Range.prototype.surroundContents;
+      const frame = A(make, doc, ['iframe']);
+      frame.style.cssText = 'display:none !important';
+      const r = A(range, doc, []);
+      A(select, r, [doc.documentElement]);
+      A(collapse, r, [false]);
+      A(surround, r, [frame]);
+      return { frame, used: [make, range, select, collapse, surround] };
     });
   })();
+  // The page's Reflect.apply or getOwnPropertyDescriptor is no twin of the frame's: the frame's serve from here on, and
+  // the frame stays until clear.js removes it.
+  if (realm && !realm.own) {
+    A = realm.iA;
+    gopd = realm.iGopd;
+  }
   const fnText = realm ? realm.T : win.Function.prototype.toString;
   const native = (f) => nativeBy(fnText, f);
   const desc = (proto, name) => A(gopd, null, [proto, name]) || {};
@@ -361,8 +418,9 @@
   // crypto.subtle's importKey and decrypt, JSON.parse, TextDecoder and decode, atob, charCodeAt, Uint8Array, InputEvent,
   // dispatchEvent, the value setter and getter, the paste's DataTransfer and setData, and in sign-up mode RegExp and
   // exec). Only the page's own can serve for OWN: HTMLButtonElement (an instanceof test answers only with the page's
-  // own constructor); Reflect.apply and getOwnPropertyDescriptor were checked with the realm. One of those that is not
-  // native refuses the fill (tampered), and so does any other one when there is no pristine realm (judged by the
+  // own constructor); Reflect.apply and getOwnPropertyDescriptor, through which the frame was made (with a realm, the
+  // frame's serve once the page's are no twins, above). One of those that is not native refuses the fill (tampered),
+  // and so does any other one when there is no pristine realm (judged by the
   // page's toString, as before v1.1.8). The optional ones (the paste's ClipboardEvent, DataTransfer and setData,
   // getRandomValues) are taken from the realm the same way, and without one are checked where they are used (the paste
   // event is left out, a fixed pause), never a refusal. The page's Promise and then are not taken at all (EF1b: the
@@ -372,7 +430,8 @@
   const same = (a, b) => {
     try { return A(fnText, a, []) === A(fnText, b, []); } catch (e) { return false; }
   };
-  let pristineUsed = false;
+  let pristineUsed = !!realm && !realm.own; // the frame's Reflect.apply and getOwnPropertyDescriptor serve
+  let clock = null; // the receiver of the round's clock (B.now): none for Date.now, the page's performance for its now
   let intact = native(fnText);
   for (const k in B) {
     if ((k === 'requestSubmit' || k === 'submitter') && !B[k]) continue; // older browsers: optional
@@ -382,6 +441,18 @@
       B[k] = P[k];
       pristineUsed = true;
       continue;
+    }
+    if (k === 'now') {
+      // No pristine realm and a replaced Date.now (EF5, R1 R-a: a consent manager that blocks the frame, beside a
+      // timing library): the page's performance.now, judged as every builtin here, is the round's clock (one clock for
+      // its deadline and every check of it); with neither native the fill is refused as before.
+      let pn = null;
+      try { pn = desc(win.Performance.prototype, 'now').value; } catch (e) { pn = null; }
+      if (native(pn)) {
+        B.now = pn;
+        clock = win.performance;
+        continue;
+      }
     }
     if (OPTIONAL[k] !== 1) intact = false;
   }
@@ -432,9 +503,14 @@
     B.urlOrigin = P.urlOrigin;
     if (!native(B.URL) || !native(B.urlOrigin)) intact = false;
   }
-  // A pristine timer runs on its own window (the frame stays until clear.js removes it); when nothing was taken from
-  // the frame, it goes at once and the page is as before.
-  const timerWin = P && B.setTimeout === P.setTimeout ? realm.iw : win;
+  // Every timer runs on the form window, a pristine one too (SR-C L3: a removed frame's window never fires its timers,
+  // so a page that removes the frame would hold a pause for ever; the frame's setTimeout called on the form window
+  // fires, the frame there or not, in Chromium and Firefox). The frame stays while anything of it serves (until
+  // clear.js removes it); when nothing was taken from it, it goes at once and the page is as before.
+  const timerWin = win;
+  // The frame realm's own isConnected getter, read while the frame is in the page (a removed frame's window gives
+  // nothing): onTime's check that the page did not remove a frame the fill still takes builtins from (SR-C L3).
+  const connected = realm && pristineUsed ? desc(realm.iw.Node.prototype, 'isConnected').get : null;
   const dropRealm = () => {
     try { if (realm) realm.frame.remove(); } catch (e) { /* ignore */ }
   };
@@ -457,8 +533,39 @@
   };
   // Right before it submits: the address of the top page, as a property of the top window named by the mark. The
   // probe reports "mv" when it is missing (a new document) or differs (a navigation, an SPA route change).
-  const stamp = () => {
+  //
+  // EF6 (bench F27, F25): with it, what the probe needs to tell a send that drew no answer from one the site answered,
+  // and the site's login step shown again, in three more properties of the top window, page structure only (never a
+  // value): <mark>-n, how many fields this round filled; <mark>-f, the filled login field's id, name, type and
+  // autocomplete (kept from the round that filled it); <mark>-q, false until a request of the page completes after the
+  // send, then true. The requests are counted
+  // by a PerformanceObserver of the form window and of the top window (resource entries, which a full timeline buffer
+  // does not hold back): any entry that arrives counts, also one of a request that began before the send. When the
+  // page's PerformanceObserver is not native, or observing fails, <mark>-q is true at once: no observer means "a
+  // request may have gone out", never "none". A native submission sets it too.
+  const seen = () => { try { win.top[CFG.m + '-q'] = true; } catch (e) { /* ignore */ } };
+  const stamp = (n, login) => {
     try { win.top[CFG.m] = win.top.location.href; } catch (e) { /* ignore */ }
+    try {
+      win.top[CFG.m + '-n'] = n;
+      if (login) {
+        win.top[CFG.m + '-f'] = ['id', 'name', 'type', 'autocomplete'].map((a) => getA(login, a) || '').join('\n');
+      }
+      win.top[CFG.m + '-q'] = false;
+    } catch (e) { return; }
+    const wins = win === win.top ? [win] : [win, win.top];
+    for (let i = 0; i < wins.length; i++) {
+      try {
+        const PO = wins[i].PerformanceObserver;
+        if (!native(PO)) { seen(); continue; }
+        const o = new PO((list) => {
+          try { if (list.getEntries().length > 0) { seen(); o.disconnect(); } } catch (e) { seen(); }
+        });
+        o.observe({ __proto__: null, type: 'resource' });
+      } catch (e) {
+        seen();
+      }
+    }
   };
   // A pause: a promise of the intrinsic Promise (the awaits above), resolved by the timer chosen above.
   const wait = (ms) => new codeCtor((res) => { A(B.setTimeout, timerWin, [res, ms]); });
@@ -477,12 +584,21 @@
   // The round's deadline and the cancel mark (EF4, the header). end is set when the round is armed. late() names the
   // one that has passed ("deadline", "cancelled"), "" while neither; a clock that fails or gives no number counts as
   // passed. onTime() throws LATE when one has: the change handler then empties what it filled and records "late".
+  // SR-C L3: it throws GONE when the pristine frame serves and the page removed it (an iframe blocker): the frame's
+  // realm is detached, and what of it still works there (its crypto's promises, its events) is not something to send
+  // with; the change handler then empties what it filled and records error/page_builtins, nothing sent. Its connected
+  // state is read with the frame realm's own isConnected getter (connected, above).
   let end = Infinity;
   const LATE = { __proto__: null };
+  const GONE = { __proto__: null };
   let lateWhy = '';
+  const frameGone = () => {
+    if (!connected) return false;
+    try { return A(connected, realm.frame, []) !== true; } catch (e) { return true; }
+  };
   const late = () => {
     try {
-      if (!(A(B.now, null, []) <= end)) return 'deadline';
+      if (!(A(B.now, clock, []) <= end)) return 'deadline';
       return dataIs(win.top, CFG.m + '-c', true) ? 'cancelled' : '';
     } catch (e) {
       return 'deadline';
@@ -491,6 +607,7 @@
   const onTime = () => {
     lateWhy = late();
     if (lateWhy) throw LATE;
+    if (frameGone()) throw GONE;
   };
   const getV = (f) => A(B.getValue, f, []);
   const setV = (f, v) => A(B.setValue, f, [v]);
@@ -534,7 +651,9 @@
   // or "new-password"), a form with neither (3) is sent by the one control outside it, in the nearest of its 5
   // ancestors that holds one, that belongs to no other form and reads as a sign-up (kind 5: a forum's "Sign Up" below
   // its form, EF2 F12; a submit control its form attribute ties to the form is kind 1); none when there are several,
-  // or when a control tied to the form reads as a log-in.
+  // or when a control tied to the form reads as a log-in; when none reads as a sign-up, the one control of the form's
+  // parent that the rules let count (EF6, bench F27: a step's "Next" beside "Back"). In 1, a submit control inside a
+  // label (a consent box's "More..." button, which has no type) counts only when no other one does (EF6).
   const pick = (list) => list.find((b) => shown(b) && enabled(b)) || list.find(shown) || null;
   const ctlWords = (b) => {
     const out = [words(b.textContent), words(b.getAttribute('aria-label')), words(b.getAttribute('title'))];
@@ -550,9 +669,13 @@
     if (f.form) {
       // 1 and 2 among the form's own controls, else among those tied to it from outside (EF4).
       const BTNS = 'button:not([type="reset"]), input[type="button"], [role="button"]';
+      // A submit control inside a label (a "More..." button in a consent box's text, which the browser takes for a
+      // submit control without a type) is the form's own only when no other one is (EF6, bench F27).
+      const free = (x) => ok(x) && !x.closest('label');
       const among = (list) => {
         const subs = su ? list(SUBMITS).filter(go) : list(SUBMITS);
-        return { b: pick(subs.filter(ok)) || pick(subs), btns: list(BTNS).filter((x) => shown(x) && go(x)) };
+        return { b: pick(subs.filter(free)) || pick(subs.filter(ok)) || pick(subs),
+          btns: list(BTNS).filter((x) => shown(x) && go(x)) };
       };
       let c = among((sel) => Array.from(f.form.querySelectorAll(sel)));
       if (!c.b && c.btns.length === 0) {
@@ -563,18 +686,24 @@
       if (b) return { form: f.form, button: b, kind: 1 };
       if (btns.length === 1) return { form: f.form, button: btns[0], kind: 2 };
       if (su && SIGNUP && btns.length === 0 && isPassword(f) && (codeSignup(f) || tokens(f).includes('new-password'))) {
+        const tied = (x) => ({ form: f.form, button: x, kind: x.form === f.form && x.matches(SUBMITS) ? 1 : 5 });
+        // EF6 (bench F27): when no control around reads as a sign-up, the one control beside the form itself (in its
+        // parent) that passes the rules above (a step's "Next" beside "Back", whose page does nothing with the form's
+        // own submission, which requestSubmit made).
+        let beside = null;
         let n = f.form.parentElement;
         for (let i = 0; n && i < 5; i++, n = n.parentElement) {
           const near = Array.from(n.querySelectorAll('button:not([type="reset"]), input[type="button"], ' +
             'input[type="submit"], [role="button"]')).filter((x) => !f.form.contains(x) && shown(x));
           // A log-in control of this form (its form attribute names it) says it is a login form.
-          if (near.some((x) => x.form === f.form && reads(RX.triggerText, ctlWords(x)))) break;
-          const out = near.filter((x) => (!x.form || x.form === f.form) && go(x) && reads(RX.signup, ctlWords(x)));
-          if (out.length === 1) {
-            return { form: f.form, button: out[0], kind: out[0].form === f.form && out[0].matches(SUBMITS) ? 1 : 5 };
-          }
-          if (out.length > 1) break;
+          if (near.some((x) => x.form === f.form && reads(RX.triggerText, ctlWords(x)))) { beside = null; break; }
+          const mine = near.filter((x) => (!x.form || x.form === f.form) && go(x));
+          const out = mine.filter((x) => reads(RX.signup, ctlWords(x)));
+          if (i === 0 && mine.length === 1) beside = mine[0];
+          if (out.length === 1) return tied(out[0]);
+          if (out.length > 1) { beside = null; break; }
         }
+        if (beside) return tied(beside);
       }
       return { form: f.form, button: null, kind: 3 };
     }
@@ -616,13 +745,16 @@
     A(B.setAttr, f, [CFG.m, '']);
   };
   const fire = (f, e) => A(B.dispatch, f, [e]);
+  // Every init dictionary below (and the decryption's parameters) has no prototype (SR-C I1): the browser reads each
+  // member of the dictionary's type, inherited ones too, so a getter the page put on Object.prototype under the name
+  // of a member left out (isComposing, composed...) would run with the dictionary, and so the value, in hand.
   // Pointer events on a control, at the centre of its box: a real mouse press. clientX/clientY from the rect, rounded.
   const mouse = (f, types) => {
     const r = A(B.getRect, f, []);
     const x = Math.round(r.left + r.width / 2);
     const y = Math.round(r.top + r.height / 2);
     for (let i = 0; i < types.length; i++) {
-      fire(f, new B.MouseEvent(types[i], { bubbles: true, cancelable: true, button: 0, view: win, clientX: x, clientY: y }));
+      fire(f, new B.MouseEvent(types[i], { __proto__: null, bubbles: true, cancelable: true, button: 0, view: win, clientX: x, clientY: y }));
     }
   };
   // Imitates a Cmd+V paste into f: a pointer into the field, the Meta/v key chord (no character of the value), the
@@ -636,30 +768,30 @@
     const synthetic = doc.activeElement !== f; // a background document: focus() did not move the focus
     if (synthetic) {
       fire(f, new B.FocusEvent('focus'));
-      fire(f, new B.FocusEvent('focusin', { bubbles: true }));
+      fire(f, new B.FocusEvent('focusin', { __proto__: null, bubbles: true }));
     }
     await wait(rnd(40, 120));
-    fire(f, new B.KeyboardEvent('keydown', { key: 'Meta', code: 'MetaLeft', keyCode: 91, metaKey: true, bubbles: true, cancelable: true }));
+    fire(f, new B.KeyboardEvent('keydown', { __proto__: null, key: 'Meta', code: 'MetaLeft', keyCode: 91, metaKey: true, bubbles: true, cancelable: true }));
     await wait(rnd(20, 60));
-    fire(f, new B.KeyboardEvent('keydown', { key: 'v', code: 'KeyV', keyCode: 86, metaKey: true, bubbles: true, cancelable: true }));
+    fire(f, new B.KeyboardEvent('keydown', { __proto__: null, key: 'v', code: 'KeyV', keyCode: 86, metaKey: true, bubbles: true, cancelable: true }));
     onTime(); // the pauses above may have outlived the deadline: the value goes in only on time
     setV(f, v);
     if (native(B.ClipboardEvent) && native(B.DataTransfer) && native(B.setData)) {
       const dt = new B.DataTransfer();
       A(B.setData, dt, ['text/plain', v]);
-      fire(f, new B.ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+      fire(f, new B.ClipboardEvent('paste', { __proto__: null, bubbles: true, cancelable: true, clipboardData: dt }));
     }
-    fire(f, new B.InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: v }));
-    fire(f, new B.InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: v }));
+    fire(f, new B.InputEvent('beforeinput', { __proto__: null, bubbles: true, cancelable: true, inputType: 'insertFromPaste', data: v }));
+    fire(f, new B.InputEvent('input', { __proto__: null, bubbles: true, inputType: 'insertFromPaste', data: v }));
     if (getV(f) !== v) setV(f, v);
     await wait(rnd(20, 60));
-    fire(f, new B.KeyboardEvent('keyup', { key: 'v', code: 'KeyV', keyCode: 86, bubbles: true }));
-    fire(f, new B.KeyboardEvent('keyup', { key: 'Meta', code: 'MetaLeft', keyCode: 91, bubbles: true }));
-    fire(f, new B.Event('change', { bubbles: true }));
+    fire(f, new B.KeyboardEvent('keyup', { __proto__: null, key: 'v', code: 'KeyV', keyCode: 86, bubbles: true }));
+    fire(f, new B.KeyboardEvent('keyup', { __proto__: null, key: 'Meta', code: 'MetaLeft', keyCode: 91, bubbles: true }));
+    fire(f, new B.Event('change', { __proto__: null, bubbles: true }));
     A(B.blur, f, []);
     if (synthetic) {
       fire(f, new B.FocusEvent('blur'));
-      fire(f, new B.FocusEvent('focusout', { bubbles: true }));
+      fire(f, new B.FocusEvent('focusout', { __proto__: null, bubbles: true }));
     }
   };
   // Removes the copies a page keeps in attributes: the value attribute (React mirrors a controlled input's value
@@ -676,8 +808,8 @@
     if (getV(f) !== '') {
       setV(f, '');
       if (!quiet) {
-        fire(f, new B.Event('input', { bubbles: true }));
-        fire(f, new B.Event('change', { bubbles: true }));
+        fire(f, new B.Event('input', { __proto__: null, bubbles: true }));
+        fire(f, new B.Event('change', { __proto__: null, bubbles: true }));
         if (getV(f) !== '') setV(f, '');
       }
     }
@@ -700,14 +832,15 @@
   // login form and a registration form without a password field shows, EF2 F13; several: many_forms). A group is
   // refused for 3 or more password fields (many_passwords), a current-password one (autocomplete, or its words:
   // current_password; a field marked "new-password" only by the words a person reads, never its id or name, EF1 F5; one
-  // marked "current-password" whose id or name reads as a sign-up likewise, EF2 F12), one that already holds a value
-  // (password_filled), change-password words on a heading or the submit control (change_password), a form whose action
-  // leaves the allowed origins (form_action). It passes as a new/repeat pair (two password fields); it is refused as a
-  // login form (login_form) when every submit control of the group reads as a log-in; it passes when its submit control
-  // reads as a sign-up and no control of the group reads as a log-in; else when a heading reads as a sign-up, or the
-  // page's path does, or a password field is "new-password" (for the login mode's check, not beside a log-in heading or
-  // a forgotten-password link: loginSigns); else no_evidence. The method is checked only when the browser sends the
-  // form (a single-page app's form is GET by default and its script sends it).
+  // marked "current-password" whose id or name reads as a sign-up likewise, EF2 F12; a lone one marked so by its
+  // autocomplete only on a form that is plainly a sign-up is not, in sign-up mode, EF5 F23), one that already holds a
+  // value (password_filled), change-password words on a heading or the submit control (change_password), a form whose
+  // action leaves the allowed origins (form_action). It passes as a new/repeat pair (two password fields); it is refused
+  // as a login form (login_form) when every submit control of the group reads as a log-in; it passes when its submit
+  // control reads as a sign-up and no control of the group reads as a log-in; else when a heading reads as a sign-up,
+  // or the page's path does, or a password field is "new-password" (for the login mode's check, not beside a log-in
+  // heading or a forgotten-password link: loginSigns); else no_evidence. The method is checked only when the browser
+  // sends the form (a single-page app's form is GET by default and its script sends it).
   const CTLS = 'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"]';
   const container = (f) => {
     let n = f.parentElement;
@@ -743,7 +876,9 @@
   // What a group's controls, headings and path say: 'login' when every submit control (without one, every control)
   // reads as a log-in and none as a sign-up; 'signup' when the submit control reads as a sign-up and no control reads
   // as a log-in, or a heading or the page's path reads as a sign-up, or a password field is "new-password" (forLogin:
-  // without loginSigns); else 'login' when a control reads as a log-in, '' when nothing does.
+  // without loginSigns, and only in a login's first round: EF5, R1 R-c, a password step that follows a login step the
+  // site took, a bank's "new-password" field beside a "Next" button, is no sign-up for that alone); else 'login'
+  // when a control reads as a log-in, '' when nothing does.
   const evidence = (scope, pws, sub, heads, forLogin) => {
     const ctls = qsa(scope, CTLS).filter((b) => shown(b) && !adornment(b, pws));
     const subs = qsa(scope, SUBMITS).filter((b) => shown(b) && !adornment(b, pws));
@@ -754,7 +889,9 @@
     const anyLogin = ctls.some(loginLike);
     if (sub.button && reads(RX.signup, ctlWords(sub.button)) && !anyLogin) return 'signup';
     if (reads(RX.signup, heads) || signupPath()) return 'signup';
-    if (pws.some((p) => tokens(p).includes('new-password')) && !(forLogin && loginSigns(scope, heads))) return 'signup';
+    if (pws.some((p) => tokens(p).includes('new-password')) && !(forLogin && (CFG.r > 1 || loginSigns(scope, heads)))) {
+      return 'signup';
+    }
     return anyLogin ? 'login' : '';
   };
   // The words a person reads for a field: its labels, aria-label and placeholder; not its id or name, which only the
@@ -779,12 +916,37 @@
     return reads(RX.currentPassword, t.includes('new-password') || t.includes('current-password') ? readWords(p) :
       labelWords(p));
   };
+  // The top page's title (the form may be in a frame, as for its path), in words; '' when unreadable.
+  const titleWords = () => {
+    try { return words(win.top.document.title); } catch (e) { return ''; }
+  };
+  // A lone password field of a sign-up mode's group that is "current-password" by its autocomplete only (no word of it,
+  // its id and name included, reads as a current password) on a form that is plainly a sign-up (EF5, bench F23: a site
+  // that marks its sign-up's only password field so): the control a person would press to send it reads as a sign-up
+  // and no control of the group as a log-in; the top page's path or title reads as a sign-up and its title not only as
+  // a log-in; no heading of the group reads as a log-in and no link or control of the page as a forgotten password.
+  // The login mode's check never asks: there such a field stays the current password.
+  const plainSignup = (scope, pws) => {
+    const p = pws[0];
+    if (pws.length !== 1 || !tokens(p).includes('current-password') || reads(RX.currentPassword, labelWords(p))) {
+      return false;
+    }
+    const sub = submitter(p, pws, true);
+    if (!sub.button || !reads(RX.signup, ctlWords(sub.button))) return false;
+    if (qsa(scope, CTLS).some((b) => shown(b) && !adornment(b, pws) && loginLike(b))) return false;
+    const title = titleWords();
+    if (!signupPath() && !reads(RX.signup, [title])) return false;
+    if (reads(RX.triggerText, [title]) && !reads(RX.signup, [title])) return false;
+    if (reads(RX.triggerText, headings(scope))) return false;
+    return !Array.from(doc.querySelectorAll('a, ' + CTLS)).some((b) => shown(b) &&
+      reads(RX.forgotPassword, ctlWords(b)));
+  };
   // ev: the group passed on positive evidence, not only as a new/repeat pair (the login mode refuses it, SR-A L6);
   // forLogin: the login mode's check asks.
   const judge = (scope, pws, forLogin) => {
     const no = (d) => ({ a: 'no_signup_form', d });
     if (pws.length >= 3) return no('many_passwords');
-    if (pws.some(currentField)) return no('current_password');
+    if (pws.some(currentField) && (forLogin || !plainSignup(scope, pws))) return no('current_password');
     if (pws.some((p) => getV(p) !== '')) return no('password_filled');
     const sub = submitter(pws[0], pws, true);
     const heads = headings(scope);
@@ -943,9 +1105,10 @@
   // carry it to keep the browser's autofill away. An unknown login sent in round 1 can bring such a form up.
   // v1.4 (SR-A L6): nor the group of the password field the login would fill when the sign-up rule takes it on
   // positive evidence (a sign-up submit control and no log-in control, or, unless every submit control reads as a
-  // log-in, a sign-up heading or path, or "new-password" with no log-in heading and no forgotten-password link
-  // beside it): a one-field registration form. A login form that carries "new-password" and a log-in button, heading
-  // or forgotten-password link still fills.
+  // log-in, a sign-up heading or path, or, in round 1 only, "new-password" with no log-in heading and no
+  // forgotten-password link beside it): a one-field registration form. A login form that carries "new-password" and a
+  // log-in button, heading or forgotten-password link still fills, and so does a password step in round 2 that has
+  // nothing but "new-password" (EF5, R1 R-c).
   const signup = () => {
     const pwsShown = Array.from(doc.querySelectorAll('input[type="password"]')).filter(visible);
     if (pwsShown.some((p) => {
@@ -969,7 +1132,7 @@
   }
   // The round's deadline (EF4): CFG.t ms from here, by the clock taken above (a clock that fails: already passed).
   if (typeof CFG.t === 'number' && CFG.t >= 0) {
-    try { end = A(B.now, null, []) + CFG.t; } catch (e) { end = -Infinity; }
+    try { end = A(B.now, clock, []) + CFG.t; } catch (e) { end = -Infinity; }
   }
 
   const topDoc = win.top.document; // readable: allowed() required a same-origin top
@@ -1004,7 +1167,7 @@
       const kp = A(B.importKey, subtle, ['raw', b64(CFG.k), 'AES-GCM', false, ['decrypt']]);
       if (!quiet(kp)) { put('error', { d: 'page_builtins' }); return; }
       const key = await kp;
-      const dp = A(B.decrypt, subtle, [{ name: 'AES-GCM', iv: b64(raw.iv) }, key, b64(raw.ct)]);
+      const dp = A(B.decrypt, subtle, [{ __proto__: null, name: 'AES-GCM', iv: b64(raw.iv) }, key, b64(raw.ct)]);
       if (!quiet(dp)) { put('error', { d: 'page_builtins' }); return; }
       const pt = await dp;
       raw = null;
@@ -1018,6 +1181,8 @@
       let pw = null;
       let login = null;
       let pws = []; // the password fields filled
+      // What each field was filled with, for the one refill below (EF6); emptied in the finally.
+      const given = new Map();
       if (SIGNUP) {
         // The sign-up rule once more, now that the values exist: the page may have changed since the arm.
         const g = signupForm();
@@ -1034,6 +1199,7 @@
           named(lf.f, 'Login');
           await fill(lf.f, us);
           set.push(lf.f);
+          given.set(lf.f, us);
           l = true;
           login = lf.f;
         }
@@ -1045,6 +1211,7 @@
           named(f, i === 0 ? 'Password' : 'Repeat password');
           await fill(f, pvs);
           set.push(f);
+          given.set(f, pvs);
           pws.push(f);
           p = true;
         }
@@ -1057,14 +1224,18 @@
         login = findLogin(pwSeen);
         if (login && u !== null && (CFG.r === 1 || !getV(login))) {
           named(login, 'Login');
-          await fill(login, A(B.decode, dec, [b64(u)]));
+          const lv = A(B.decode, dec, [b64(u)]);
+          await fill(login, lv);
           set.push(login);
+          given.set(login, lv);
           l = true;
         }
         if (pw) {
           named(pw, 'Password');
-          await fill(pw, A(B.decode, dec, [b64(pv)]));
+          const v = A(B.decode, dec, [b64(pv)]);
+          await fill(pw, v);
           set.push(pw);
+          given.set(pw, v);
           pws = [pw];
           p = true;
         }
@@ -1081,10 +1252,30 @@
         });
         filled.length = 0;
       }, { once: true }]);
-      // The page re-renders: a field it did not take is empty again (a value it reformatted counts), or gone.
-      const took = () => set.every((f) => f.isConnected && getV(f) !== '');
+      // The page re-renders: a field it did not take is empty again (a value it reformatted counts), or gone; a
+      // password field that holds a value of another length than the one filled (a script that cut or changed it:
+      // the site would keep another password than the record) did not take it either (EF6). Lengths and emptiness
+      // only: no value is read out of a field.
+      const held = (f) => {
+        if (!f.isConnected) return false;
+        const now = getV(f);
+        return now !== '' && (!isPassword(f) || now.length === given.get(f).length);
+      };
+      const took = () => set.every(held);
+      // EF6 (bench F27): a framework that reset a field (a late mount, a re-render from its own state) gets the value
+      // once more, the same paste imitation, into each field still in the page that lost it, and the gap again. The
+      // one refill of the round: a field still empty or changed after it is not_accepted/value_reset, nothing sent.
+      let refilled = false;
+      const keep = async () => {
+        if (took()) return true;
+        if (refilled || !set.every((f) => f.isConnected && visible(f))) return false;
+        refilled = true;
+        for (let i = 0; i < set.length; i++) if (!held(set[i])) await fill(set[i], given.get(set[i]));
+        await wait(rnd(600, 900));
+        return took();
+      };
       await wait(rnd(600, 900)); // the gap the real login had before "Dalej", randomised (never fixed)
-      if (!took()) { wipe(); put('not_accepted', { d: 'value_reset', l, p }); return; }
+      if (!await keep()) { wipe(); put('not_accepted', { d: 'value_reset', l, p }); return; }
       const target = pw || login;
       let sub = submitter(target, set);
       if (sub.button) {
@@ -1096,7 +1287,9 @@
         }
         if (sub.button && !sub.button.isConnected) sub = submitter(target, set);
         if (sub.button && !enabled(sub.button)) { wipe(); put('not_accepted', { d: 'button_disabled', l, p }); return; }
-        if (!took()) { wipe(); put('not_accepted', { d: 'value_reset', l, p }); return; }
+        if (!await keep()) { wipe(); put('not_accepted', { d: 'value_reset', l, p }); return; }
+        if (sub.button && !sub.button.isConnected) sub = submitter(target, set);
+        if (sub.button && !enabled(sub.button)) { wipe(); put('not_accepted', { d: 'button_disabled', l, p }); return; }
       }
       // The last check of the deadline (EF4): from here to the click nothing awaits.
       onTime();
@@ -1122,20 +1315,20 @@
           A(B.unlisten, win, ['submit', last]);
           if (A(B.prevented, e, [])) return;
           const now = destination(sub.form, (B.submitter ? A(B.submitter, e, []) : null) || btn);
-          if (now.ok && !now.get) { natively = true; return; }
+          if (now.ok && !now.get) { natively = true; seen(); return; }
           A(B.preventDefault, e, []);
           wipe();
           put(now.ok ? 'no_submit' : 'wrong_site', { d: now.ok ? 'form_method' : 'form_action', l, p });
         };
         A(B.listen, win, ['submit', last]);
-        stamp();
+        stamp(set.length, l ? login : null);
         put('submitted', { l, p });
         clicked = true;
         if (sub.button) { mouse(sub.button, ['mousedown', 'mouseup']); A(B.click, sub.button, []); }
         else A(B.requestSubmit, sub.form, []);
       } else if (sub.button) {
         // No form to check: the page's own script decides where the values go.
-        stamp();
+        stamp(set.length, l ? login : null);
         put('submitted', { l, p });
         clicked = true;
         mouse(sub.button, ['mousedown', 'mouseup']);
@@ -1166,10 +1359,12 @@
       // A late round (EF4) stopped before it sent: the fields it filled are emptied. A sign-up whose control was
       // clicked may have gone out: say so, never "nothing sent".
       if (e === LATE) put('late', { d: lateWhy, l, p });
+      else if (e === GONE) put('error', { d: 'page_builtins', l, p });
       else if (SIGNUP && clicked) put('submitted', { l, p, d: 'page_error' });
       else put('error');
     } finally {
       set.length = 0;
+      given.clear();
     }
   }, { once: true }]);
   put('armed');

@@ -9,7 +9,7 @@ github.com/coder/websocket/internal/wsjs
 ## explicit; go 1.26.0
 github.com/devXpro/family-hub/pkg/contract
 github.com/devXpro/family-hub/pkg/contract/confirm
-# github.com/devXpro/vault v1.4.1-0.20261226042955-d3a6acbc17df
+# github.com/devXpro/vault v1.4.1-0.20261226072444-dc511cc27db1
 ## explicit; go 1.26.0
 github.com/devXpro/vault/fill
 github.com/devXpro/vault/internal/origin

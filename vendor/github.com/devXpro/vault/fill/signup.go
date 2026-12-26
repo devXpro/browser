@@ -156,44 +156,60 @@ func (j *job) signupRound(ctx context.Context) (Result, bool) {
 	until := armedAt.Add(pt + lateMargin) // the page's own deadline has passed (pageTime)
 	for {
 		st := j.read(ctx, cfg, false)
-		switch st.S {
-		case "submitted", "none":
-			return Result{}, true
-		case "late":
-			// EF4: the page function outlived its deadline (or the clear's cancel mark): it emptied what it filled and
-			// sent nothing.
-			return result(Timeout, "page_late"), false
-		case "not_accepted":
-			return result(NotAccepted, st.detail("")), false
-		case "wrong_site":
-			return result(WrongSite, st.detail("page")), false
-		case "no_fields":
-			return result(NoSignupForm, "no_fields"), false
-		case "no_submit":
-			return result(NoSignupForm, st.detail("no_submit")), false
-		case "no_signup_form":
-			return result(NoSignupForm, st.detail("no_evidence")), false
-		case "login_mismatch":
-			return result(LoginMismatch, ""), false
-		case "password_rules":
-			return result(PasswordRules, st.detail("")), false
-		case "error":
-			if st.D == "page_builtins" {
-				return result(BackendUnavailable, "page_builtins"), false
-			}
-			return result(NoSignupForm, st.detail("page_error")), false
+		if r, ok, final := signupSlot(st); final {
+			return r, ok
 		}
 		if time.Now().After(until) || !sleep(ctx, j.t.Step) {
 			if st.S == "armed" {
-				// The page never read the upload: nothing was filled (and its deadline has passed: a late read fills
-				// nothing either).
-				return result(Timeout, "drop_unread"), false
+				// The last read said the page never read the upload, but that read may have run in the page well before
+				// it came back (SR-C I3): the cancel mark first, then one more read in the same evaluation.
+				st = j.cancelRead(ctx, cfg)
+				if st.S == "armed" {
+					// Nothing was filled, and nothing will be: the page function checks the mark before it decrypts.
+					return result(Timeout, "drop_unread"), false
+				}
+				if r, ok, final := signupSlot(st); final {
+					return r, ok
+				}
 			}
 			// The page took the values and never said what came of them: the form may have gone out. (Its deadline has
 			// passed, so it sends nothing from now on; whether it sent before is unknown, so the record stays.)
 			return result(SignupUnclear, "page_result"), false
 		}
 	}
+}
+
+// signupSlot maps a sign-up round's slot to its end: ok when the form went out (or may have: the page left the slot's
+// session); final false while the page function is still at work (armed, received) or did not answer.
+func signupSlot(st roundState) (res Result, ok, final bool) {
+	switch st.S {
+	case "submitted", "none":
+		return Result{}, true, true
+	case "late":
+		// EF4: the page function outlived its deadline (or the clear's cancel mark): it emptied what it filled and sent
+		// nothing.
+		return result(Timeout, "page_late"), false, true
+	case "not_accepted":
+		return result(NotAccepted, st.detail("")), false, true
+	case "wrong_site":
+		return result(WrongSite, st.detail("page")), false, true
+	case "no_fields":
+		return result(NoSignupForm, "no_fields"), false, true
+	case "no_submit":
+		return result(NoSignupForm, st.detail("no_submit")), false, true
+	case "no_signup_form":
+		return result(NoSignupForm, st.detail("no_evidence")), false, true
+	case "login_mismatch":
+		return result(LoginMismatch, ""), false, true
+	case "password_rules":
+		return result(PasswordRules, st.detail("")), false, true
+	case "error":
+		if st.D == "page_builtins" {
+			return result(BackendUnavailable, "page_builtins"), false, true
+		}
+		return result(NoSignupForm, st.detail("page_error")), false, true
+	}
+	return Result{}, false, false
 }
 
 // decideSignup maps a reading after a sign-up's round to its end (as decide does for a password round); ok false:
@@ -205,6 +221,12 @@ func (j *job) signupRound(ctx context.Context) (Result, bool) {
 // document still shows a password field, only a field the fill touched marked invalid, the site's login form or the
 // account page decide early (EF3); a field of the agent's part marked invalid beside a password field is field_error
 // once the page moved or at the end, beside a challenge too. It never ends a sign-up with a login's outcome.
+//
+// EF6: the form shown again with every field empty, the agent's e-mail too, and no error is form_reset (bench F28:
+// sites that make the account and empty the form without a word; still unclear, as a wrong signed_up costs more), and
+// a form as the fill left it that nothing answered (no navigation, no request, no error) is no_effect at the end
+// (bench F27: the site may never have got it; the record stays, as a request the fill function cannot see, over a
+// socket or from a worker, may still have carried it).
 func decideSignup(r reading, same int, early bool) (Result, bool) {
 	// unclear is signup_unclear with detail d, or captcha when a challenge shows.
 	unclear := func(d string) (Result, bool) {
@@ -238,11 +260,18 @@ func decideSignup(r reading, same int, early bool) (Result, bool) {
 		// EF3 (the bench's F17): a field the fill did not fill (the agent's part) is marked invalid beside the form
 		// ("username is not available"): the site refused a field, also beside a challenge.
 		return result(SignupUnclear, "field_error"), true
+	case r.Pw && !r.Kept && early && r.Rz:
+		// EF6 (bench F28): a new page shows the form again, every field empty and no error.
+		return result(SignupUnclear, "form_reset"), true
 	case r.Pw && !r.Kept && early:
 		// A new page asks for a password: the sign-up form again (with an error).
 		return unclear("asked_again")
 	case r.Pw && early:
 		return Result{}, false // the filled form is still shown: the site may be at work
+	case r.Pw && r.Rz:
+		return result(SignupUnclear, "form_reset"), true
+	case r.Pw && r.unanswered():
+		return result(SignupUnclear, "no_effect"), true
 	case r.Pw:
 		return unclear("form_stays")
 	case r.Otp:
