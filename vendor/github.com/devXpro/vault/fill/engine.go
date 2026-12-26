@@ -798,6 +798,10 @@ type reading struct {
 	// more frames of one than at the send: bench F34). Em (SR-D L1): the site's error message shows, one that names no
 	// challenge ("Incorrect password").
 	Ck, Em bool
+	// Es (EF8, every watch): a new document since the send that came with an HTTP error status (its navigation's
+	// responseStatus is 400 or more): an interim answer, never the site's word on the login or the sign-up (bench F33:
+	// a 429 rate limit's challenge page that posts the form again). The fill's own document never counts (SR-D L1).
+	Es bool
 	// Bd (EF7), a sign-up's watch only: the top document is a bare answer, not a page (a JSON or text document, or a
 	// body of nothing but that raw text: bench F36).
 	Bd bool
@@ -850,6 +854,7 @@ func (j *job) probe(ctx context.Context) (reading, bool) {
 		Lo   bool  `json:"lo"`
 		Ck   bool  `json:"ck"`
 		Em   bool  `json:"em"`
+		Es   bool  `json:"es"`
 		Bd   bool  `json:"bd"`
 		Rz   bool  `json:"rz"`
 	}
@@ -859,7 +864,7 @@ func (j *job) probe(ctx context.Context) (reading, bool) {
 	// A probe that does not tell the readiness (one from before v1.1.1) counts as loaded.
 	return reading{O: p.O, Pw: p.Pw, Otp: p.Otp, Lg: p.Lg, Err: p.Err, Kept: p.Kept, Rs: p.Rs == nil || *p.Rs,
 		Mv: p.Mv, Cap: p.Cap, Fe: p.Fe, Li: p.Li, Nx: p.Nx, Ac: p.Ac, Nq: p.Nq, St: p.St, Ls: p.Ls, Lo: p.Lo,
-		Rz: p.Rz, Ck: p.Ck, Em: p.Em, Bd: p.Bd}, true
+		Rz: p.Rz, Ck: p.Ck, Em: p.Em, Bd: p.Bd, Es: p.Es}, true
 }
 
 // watch follows the page from outside after a round (§9.6 step 8) and decides how the round ended; next is true when
@@ -935,6 +940,10 @@ const sameDocDone = 10
 // observers report a request a moment after it ends). A form still shown beside a challenge that came up after the
 // send (Cap and Ck: a send the challenge held) and no error message of the site (Em, SR-D L1) is captcha/password_form,
 // not rejected.
+//
+// EF8 (bench F33): an interim answer is never done. A new document that came with an HTTP error status (Es: a 429
+// rate limit's challenge page, which posts the form again once it passes) keeps the watch going; still there at the
+// end it is timeout/error_status, also on another origin (SR-D I1) and after a login-only round (SR-D I2).
 func decide(r reading, afterPassword bool, same int, early bool) (res Result, next, ok bool) {
 	if !afterPassword {
 		switch {
@@ -964,12 +973,20 @@ func decide(r reading, afterPassword bool, same int, early bool) (res Result, ne
 		case r.Ls:
 			// EF6 (bench F25): the login step drawn anew, its field empty: the site asks for the login again.
 			return result(LoginRejected, "login_step"), false, true
+		case r.Es:
+			// EF8 (SR-D I2): an interim error page still there at the end: the site moved on to nothing, never
+			// login_sent.
+			return result(Timeout, "error_status"), false, true
 		default:
 			// The login field is gone and nothing is asked: an e-mail link, a confirmation in an app.
 			return result(LoginSent, ""), false, true
 		}
 	}
 	switch {
+	case !r.O && r.Es && early:
+		return Result{}, false, false // EF8 (SR-D I1): an interim answer on another origin: never done
+	case !r.O && r.Es:
+		return result(Timeout, "error_status"), false, true
 	case !r.O:
 		return result(Done, "left_origin"), false, true
 	case r.Otp:
@@ -1021,6 +1038,11 @@ func decide(r reading, afterPassword bool, same int, early bool) (res Result, ne
 	case r.Lo:
 		// EF6 (bench F20's class): the page offers a log-in and shows no session: never done.
 		return result(Timeout, "logged_out"), false, true
+	case r.Es && early:
+		// EF8 (bench F33): an interim answer (an HTTP error status): the site has not said its word yet.
+		return Result{}, false, false
+	case r.Es:
+		return result(Timeout, "error_status"), false, true
 	case early && (r.Mv || same >= sameDocDone):
 		return result(Done, ""), false, true
 	case early:

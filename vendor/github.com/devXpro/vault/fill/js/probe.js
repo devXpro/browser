@@ -33,8 +33,14 @@
   //        challenge's badge guards (a notice that the site is protected by one carries links, a cookie banner its
   //        buttons).
   // With the word lists (CFG.w, js/words.json; vaultd passes them to a sign-up's watch since v1.4 EF2, to every watch
-  // since EF6), two more (EF6, bench F27), from what the fill function stored on the top window at the send (arm.js's
-  // stamp: page structure only):
+  // since EF6), one more (EF8, bench F33):
+  //   es   a new document since the send (the fill function's stamp, the property named by the mark, is missing) that
+  //        came with an HTTP error status (its navigation's responseStatus is 400 or more, where the browser tells it:
+  //        Chromium and Firefox do): an interim answer (a 429 rate limit's challenge page that posts the form again
+  //        once it passes), never the site's answer to the login; the stamped document's own status predates the send
+  //        and says nothing (EF8, SR-D L1: a single-page app served with a 404 that logs in with fetch);
+  // and two more (EF6, bench F27), from what the fill function stored on the top window at the send (arm.js's stamp:
+  // page structure only):
   //   nq   no request of the page completed since the send: the fill function's observers counted none (false when it
   //        stored nothing, could not observe, or saw one; a native submission counts as one);
   //   st   the send changed nothing the probe sees: every field the fill filled (as many as it stored) is still shown,
@@ -85,6 +91,7 @@
   const W = CFG.w && typeof CFG.w === 'object' ? CFG.w : null;
   const LOGIN = !!W && CFG.l === true; // a login's watch (EF6); with W and without it, a sign-up's
   if (W) {
+    out.es = false;
     out.nq = false;
     out.st = false;
     if (LOGIN) {
@@ -425,6 +432,13 @@
   };
   scan(window, 0);
   if (W) {
+    try {
+      const fresh = !!CFG.m && stored('') === undefined; // no stamp: a new document since the send
+      const nav = fresh ? window.performance.getEntriesByType('navigation')[0] : null;
+      out.es = !!nav && typeof nav.responseStatus === 'number' && nav.responseStatus >= 400;
+    } catch (e) {
+      out.es = false;
+    }
     const n = CFG.m ? stored('-n') : undefined;
     out.nq = CFG.m ? stored('-q') === false : false;
     out.st = typeof n === 'number' && n > 0 && filled === n && intact === n && !out.fe && !out.cap && !said;

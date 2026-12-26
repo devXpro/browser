@@ -245,6 +245,10 @@ func decideSignup(r reading, same int, early bool) (Result, bool) {
 		return result(SignupUnclear, d), true
 	}
 	switch {
+	case !r.O && r.Es && early:
+		return Result{}, false // EF8 (SR-D I1): an interim answer on another origin: never signed_up
+	case !r.O && r.Es:
+		return result(SignupUnclear, "error_status"), true
 	case !r.O:
 		return result(SignedUp, "left_origin"), true
 	case r.Err:
@@ -293,6 +297,11 @@ func decideSignup(r reading, same int, early bool) (Result, bool) {
 		// The password went out on a step that is not the last: the site asks for more (a username, a birth date)
 		// before it makes the account.
 		return unclear("next_step")
+	case r.Es && early:
+		// EF8 (bench F33): an interim answer (an HTTP error status): the site has not said its word yet.
+		return Result{}, false
+	case r.Es:
+		return unclear("error_status")
 	case r.Cap && early:
 		// The form is gone and a challenge shows ("verifying your request"): it may pass by itself, so the watch goes on.
 		return Result{}, false

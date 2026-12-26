@@ -7,7 +7,7 @@ toolchain go1.26.11
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/devXpro/family-hub v1.20.1-0.20261226042603-1bfa043959a0
-	github.com/devXpro/vault v1.4.1-0.20261226101604-13965571818d
+	github.com/devXpro/vault v1.4.1-0.20261226112737-310c1030fadc
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/net v0.65.0
