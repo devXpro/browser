@@ -536,4 +536,20 @@ func inContainer(t *testing.T) {
 			t.Fatalf("a sign-up pre-check on a login form: %+v", pc)
 		}
 	})
+	// SR-B L4: the password was filled before in this browser (the first case), so the worker masks it in every
+	// answer an assistant gets; the engine's own answers are not masked, and it still sees it in the tab's URL.
+	t.Run("a password a page sends in a URL, filled before", func(t *testing.T) {
+		v.t = t
+		v.reset()
+		tab := v.open("/login-get", "Sign in")
+		res := v.fill(tab, fill.ModeLogin, login, password)
+		if res.Outcome != fill.NoLoginForm || res.Detail != "form_method" || res.Tab != "" {
+			t.Fatalf("fill: %+v", res)
+		}
+		for _, x := range v.tabs() {
+			if strings.Contains(x.URL, "/echo") {
+				t.Fatal("the tab whose URL carries the password was not closed")
+			}
+		}
+	})
 }

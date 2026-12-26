@@ -12,10 +12,12 @@ What differs from Paseo, on purpose:
   attribute, and the page function's wrapper takes it from there and removes the mark;
 - an upload takes the files' bytes, never a path: nothing is written to the worker's disk (the Paseo stand-in reads
   the files from the agent's workspace, as Paseo does, and passes their bytes);
-- every answer goes through the session's Redactor (the snapshot with the tab's own seen values too). The Redactor
-  learns a fill's values only from `protect`, which main calls once Fill returned: during the fill the tab list's
-  URLs are the page's own, so that the engine can see a password in one (its form_method check). Main holds the
-  session alone from `begin` to `end` and uses none of the worker's page events meanwhile.
+- the answers are not masked by the session's Redactor (SR-B L4): they reach main's Vault fill alone, which never logs
+  or forwards them, and the engine must see the page as it is (a password in a URL, its form_method check, also for
+  a value filled before in this browser; a short earlier login inside a label or an origin). The snapshot masks the
+  tab's own seen values only; error messages are masked as every other one. The Redactor learns a fill's values from
+  `protect`, which main calls once the engine is done. Main holds the session alone from `begin` to `end` and uses
+  none of the worker's page events meanwhile.
 
 Only the module's main process reaches these operations (worker ops `engine.*`, ops.py); no assistant tool maps to
 them. Nothing here logs an argument, a page value or a page's text.
@@ -351,8 +353,9 @@ class EngineOps:
             "truncated": truncated,
             "stats": stats,
         }
-        # The tab's own seen values (password, card and code fields) are masked as well as Vault's.
-        redacted: dict[str, Any] = self._b.redactor.redact(out, page)
+        # The tab's own seen values (password, card and code fields) are masked; Vault's are not (SR-B L4: an earlier
+        # value would blind the engine, and this answer reaches main's fill alone).
+        redacted: dict[str, Any] = self._b.redactor.redact(out, page, vault=False)
         return redacted
 
     def _ref_expression(self, page: Page, ref: Any) -> str:

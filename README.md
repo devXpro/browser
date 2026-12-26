@@ -144,7 +144,11 @@ These checks are the module's own (vault cannot see them):
   after its pre-check passed, and a login's key never opens an envelope marked sign-up.
 - **The session is the fill's alone.** main holds the session's gate alone from its check of the tab to the end of the
   fill: an assistant's tool or the person's input waits; no fill while the person has a hand-off open. The worker's
-  page events of the fill are not used (a URL may hold a value until `engine.protect`).
+  page events of the fill are not used (a URL may hold a value until `engine.protect`), and a restart told during it
+  keeps no address. The browser's lifecycle waits for the fill's window to close: the memory watchdog's restart, a
+  stop's save and close (main's idle stop skips a session in a fill); the worker holds back the events that may carry
+  an address or a file name (`restarted`, downloads) until `engine.end`, and sends them masked then. A crash still
+  ends the fill.
 - **The engine's checks, in the page, at the moment of filling** (vault's `fill/js/arm.js`): the document's origin and
   its top-level page's origin are the login's; the form's `action` (or the submit button's `formaction`) stays on that
   origin and the form sends by POST; a login never fills a sign-up or password-change form, a sign-up only a sign-up
@@ -157,14 +161,19 @@ These checks are the module's own (vault cannot see them):
   as vaultd's do in Paseo: vault's accepted model (its THREATS 4.2), no longer the isolated world of the module's
   filler before v1.2. What that gave (the page's scripts could not see or hook the filler's code) is replaced by the
   engine's checks: the values travel only as AES-GCM ciphertext through a file input, their one-time key only in the
-  page function's text; the builtins on the value path are checked against a pristine realm before use (a replaced
-  one ends the fill `backend_unavailable`/`page_builtins`); the form is sent at once and every filled field and every
+  page function's text; the builtins on the value path are checked against a pristine realm before use (for one the
+  page replaced the fill calls the pristine realm's instead; only without a pristine realm does a replaced one end
+  the fill `backend_unavailable`/`page_builtins`); the form is sent at once and every filled field and every
   password field emptied after. The snapshot's ref table stays in the isolated world, out of the page's reach. A page
   that hooks its own document's events can still see a value as it is pasted (vault's THREATS 4.20 residual for
   sign-ups in the assistant's own tab; for a login, the engine's own tab has run no script of the assistant).
 - **After the fill** the worker masks the values in every answer and event it sends, and keeps a field holding the
   password a password field, for the rest of the browser's life; a sign-up's login (the assistant's own) is not
-  masked. The browser keeps no submitted value: password saving, form history, address and card autofill and the
+  masked. For that the worker keeps every value filled in the session in memory (plain and in its URL, JSON and HTML
+  forms, across restarts of the browser) until the browser closes: a worker dumped or taken over during the session
+  gets them all. The fill engine's own answers (`engine.*`, to main's fill alone, which never logs or forwards them,
+  and which `Call` refuses) are not masked, so that the engine sees the page as it is (a password filled before and
+  now sent in a URL; a short earlier login inside a label). The browser keeps no submitted value: password saving, form history, address and card autofill and the
   session store's form data are off, and the profile the worker hands back holds only cookies, the sites' storage and
   permissions.
 

@@ -271,12 +271,20 @@ async def test_protect_masks_the_values_after_a_fill(main: FakeMain, pages: Page
         "engine.protect", {"browserId": bid, "origin": origin, "login": LOGIN, "password": "Wrong-pass-for-bella-77"}
     )
     assert out == {"command": "protect", "protected": 2, "guarded": True}
-    # Every later answer masks them.
-    assert (await evaluate(main, bid, show))[0] == "Engine login [hidden]"
-    pw = await main.call(
-        "engine.evaluate", {"browserId": bid, "function": f"() => 'x Wrong-pass-for-bella-77 {LOGIN}'"}
-    )
-    assert "Wrong-pass" not in json.dumps(pw) and LOGIN not in json.dumps(pw)
+    # Every later answer of the assistant's ops masks them, and every error message; the engine's own answers do not
+    # (SR-B L4): a page that sends the same password in a URL in a later fill is still seen.
+    sent = f"""() => {{ history.replaceState(null, '', '?p=Wrong-pass-for-bella-77'); document.title = 'x {LOGIN}';
+      return 1; }}"""
+    await evaluate(main, bid, sent)
+    tabs = (await main.call("engine.tabs"))["tabs"]
+    assert any(t["url"].endswith("?p=Wrong-pass-for-bella-77") and t["title"] == f"x {LOGIN}" for t in tabs), tabs
+    seen = json.dumps(await main.call("tabs.list"))
+    assert "Wrong-pass" not in seen and LOGIN not in seen and "[hidden]" in seen, seen
+    with pytest.raises(MainError) as exc:
+        await main.call(
+            "engine.evaluate", {"browserId": bid, "function": "() => { throw new Error('Wrong-pass-for-bella-77'); }"}
+        )
+    assert "Wrong-pass" not in str(exc.value)
     # The page guard keeps a field that holds it a password field.
     flip = """() => { const p = document.querySelector('[name=password]'); p.value = 'Wrong-pass-for-bella-77';
       p.type = 'text'; return new Promise((r) => setTimeout(() => r(p.type), 400)); }"""
@@ -286,7 +294,8 @@ async def test_protect_masks_the_values_after_a_fill(main: FakeMain, pages: Page
     other = await open_tab(main, pages.url("/p/engine-login.html"), "Sign in")
     out = await main.call("engine.protect", {"browserId": bid, "origin": origin, "password": "Gone-tab-pass-55"})
     assert out == {"command": "protect", "protected": 1, "guarded": False}
-    assert await evaluate(main, other, "() => 'y Gone-tab-pass-55'") == "y [hidden]"
+    await evaluate(main, other, "() => { document.title = 'y Gone-tab-pass-55'; return 1; }")
+    assert "Gone-tab" not in json.dumps(await main.call("tabs.list"))
     for bad in ({"browserId": other, "origin": origin}, {"browserId": other, "origin": "nope", "password": "x-y-z"}):
         assert await engine_error(main, "engine.protect", bad) == "browser_invalid_argument"
     await main.call("engine.close_tab", {"browserId": other})

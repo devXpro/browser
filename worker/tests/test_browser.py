@@ -1611,6 +1611,64 @@ async def test_memory_restarts_are_capped_and_skip_the_tab_that_grew(pages: Page
         assert await stop_worker(w) == 0
 
 
+async def test_a_fills_window_holds_the_lifecycle_off(pages: PageServer) -> None:
+    """SR-B L2: while a fill's window is open the memory watchdog does not restart the browser, a save waits for the
+    window instead of cancelling the fill's ops, and a crash restart's event (its addresses may hold a value the
+    worker does not know yet) waits for the fill's end, masked then."""
+    import signal
+
+    from conftest import can_run_browser, start_worker, stop_worker
+
+    if reason := can_run_browser():
+        pytest.skip(reason)
+    cg = Path(tempfile.mkdtemp(prefix="cg-"))
+    _cgroup(cg, 1 << 30)
+    env = {"WORKER_CGROUP_DIR": str(cg), "WORKER_MEMORY_CHECK_S": "0.3", "WORKER_CRASH_RESTARTS": "2"}
+    w, m = await start_worker(":88", env_extra=env)
+    secret = "Held!secret-77"
+    try:
+        await m.call("browser.launch", {})
+        await m.call("page.navigate", {"url": pages.url("/p/form.html")})
+        m.clear_events("restarted")
+        # A crash in a fill: its restart is told after the fill's end, with the value the page put in a tab's
+        # address masked.
+        await m.call("engine.begin")
+        bid = next(t["browserId"] for t in (await m.call("engine.tabs"))["tabs"] if t["isActive"])
+        put = f"() => {{ history.replaceState(null, '', '?t={secret}'); return location.href; }}"
+        moved = json.loads((await m.call("engine.evaluate", {"browserId": bid, "function": put}))["resultJson"])
+        assert moved.endswith(secret)  # the engine's own answer: the page as it is (SR-B L4)
+        os.kill(_browser_main(w.proc.pid), signal.SIGKILL)
+        for _ in range(150):  # the restart stops an op it finds running (busy)
+            if (got := await m.call_full("engine.tabs"))["ok"] and got["result"]["tabs"]:
+                break
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(1)
+        assert not [e for e in m.events if e["ev"] == "restarted"]
+        await m.call("engine.protect", {"browserId": bid, "origin": pages.origin(), "password": secret})
+        await m.call("engine.end")
+        ev = await _restarted(m, "crash")
+        assert secret not in json.dumps(ev) and ev["not_reopened"] == [moved.replace(secret, "[hidden]")], ev
+        # A memory restart waits for the window to close.
+        await m.call("engine.begin")
+        _cgroup(cg, int(1.8 * (1 << 30)))  # 90 %
+        await asyncio.sleep(1.5)
+        assert not [e for e in m.events if e["ev"] == "restarted"]
+        await m.call("engine.end")
+        await _restarted(m, "memory")
+        _cgroup(cg, 1 << 30)
+        # A save waits for the window instead of cancelling the fill's ops, and runs once it closes.
+        await m.call("engine.begin")
+        save = asyncio.ensure_future(m.call_stream("profile.get"))
+        await asyncio.sleep(1.5)
+        assert not save.done()
+        assert (await m.call("engine.tabs"))["tabs"]
+        await m.call("engine.end")
+        result, _, _ = await asyncio.wait_for(save, 60)
+        assert result["files"] > 0
+    finally:
+        assert await stop_worker(w) == 0
+
+
 async def test_server_rendered_card_values_withhold_screenshots(main: FakeMain, pages: PageServer) -> None:
     """R3-I7: a card number the page shipped in its markup (equal to the field's default) still withholds
     screenshots while it shows."""

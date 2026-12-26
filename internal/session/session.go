@@ -104,6 +104,8 @@ var (
 	// ErrUnknownWorker and ErrNotTheirs refuse a release: no session has the worker, or it is another person's.
 	ErrUnknownWorker = errors.New("session: no such worker")
 	ErrNotTheirs     = errors.New("session: the worker is another person's")
+	// ErrEngineOp refuses an engine.* op through Call: only the Vault fill sends them, on its own path.
+	ErrEngineOp = errors.New("session: the fill engine's operations are not a tool's")
 )
 
 // UnavailableError is the hub saying it cannot start a browser now.
@@ -472,7 +474,8 @@ func (m *Manager) tick() {
 			continue
 		}
 		live := s.Live != nil && !s.Live.done()
-		if now.Before(s.HoldUntil) || live {
+		// A Vault fill sets LastCall when it ends, and its approval may have taken minutes (SR-B L2): never cut it.
+		if now.Before(s.HoldUntil) || live || s.vaultFill {
 			continue
 		}
 		if now.Sub(s.LastCall) >= m.cfg.IdleAfter {

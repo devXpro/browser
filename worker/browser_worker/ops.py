@@ -57,9 +57,12 @@ OP_TIMEOUTS: dict[str, float] = {
     "engine.end": 20.0,
 }
 STREAM_OPS = frozenset({"profile.put", "upload"})
+# The fill engine's ops (engine_ops.py): main's Vault fill alone sends them, and their answers are not masked (app.py).
+ENGINE_PREFIX = "engine."
 MAX_DOWNLOAD_WAIT_S = 30.0
 # Ops that have the browser alone (the lifecycle), and ops that share it with each other. A Vault fill is many engine
-# ops: main holds the session alone for all of them (its own gate), and the person's input waits there too.
+# ops: main holds the session alone for all of them (its own gate), and the person's input waits there too; the
+# lifecycle waits for the fill's window to close (Gate.exclusive's hold).
 EXCLUSIVE_OPS = frozenset({"browser.launch", "browser.close", "profile.get", "profile.put", "site.clear"})
 UNGATED_OPS = frozenset({"downloads.list", "downloads.get", "live.keepalive"})
 # Lifecycle ops that stop the page ops running instead of waiting for them (SR2 round 2, N-L1).
@@ -234,7 +237,9 @@ class Ops:
         if req.op in UNGATED_OPS:
             guarded = contextlib.nullcontext()
         elif req.op in EXCLUSIVE_OPS:
-            guarded = gate.exclusive(preempt=req.op in PREEMPTING_OPS)
+            # A fill's window open now holds the op off (SR-B L2): its own time starts after the window.
+            timeout += self._b.fill_left()
+            guarded = gate.exclusive(preempt=req.op in PREEMPTING_OPS, hold=self._b.fill_left)
         else:
             guarded = gate.shared()
 

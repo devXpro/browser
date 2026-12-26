@@ -842,6 +842,50 @@ func TestPageEventsWaitForTheFillsEnd(t *testing.T) {
 	waitFor(t, "the page after the fill", func() bool { return e.m.Status(alice).URL == "https://example.com/welcome" })
 }
 
+// SR-B L2: a restart told during a fill is noted without its addresses (one may hold a value the worker does not
+// mask yet), and the idle stop never cuts a fill.
+func TestAFillKeepsRestartAddressesAndTheIdleStopOut(t *testing.T) {
+	e := setup(t, 2, func(c *session.Config) { c.IdleAfter = 300 * time.Millisecond })
+	start(t, e, alice, false)
+	w := e.hub.worker(alice)
+	release, filling := holdBegin(w)
+	st := e.m.Status(alice)
+	done := make(chan receiver.FillResult, 1)
+	go func() { done <- e.m.Fill(context.Background(), alice, fillReq(st, 10*time.Second)) }()
+	<-filling
+	_ = w.Event(map[string]any{"ev": "restarted", "reason": "crash", "tabs": 0,
+		"not_reopened": []string{"https://example.com/next?pw=pass-MARKER"}})
+	waitFor(t, "the note", func() bool {
+		n := e.m.Status(alice).Notes
+		return len(n) == 1 && strings.Contains(n[0], "it crashed")
+	})
+	if nr := e.m.Status(alice).NotReopened; len(nr) != 0 {
+		t.Fatalf("a fill's restart addresses were kept: %v", nr)
+	}
+	time.Sleep(800 * time.Millisecond) // past IdleAfter since the start
+	if s := e.m.Status(alice).State; s != session.StateRunning {
+		t.Fatalf("the idle stop cut a fill: %s", s)
+	}
+	close(release)
+	<-done
+	waitFor(t, "the idle stop after the fill", func() bool { return e.m.Status(alice).State == session.StateStopped })
+}
+
+// SR-B L4: the fill engine's ops never run through Call (their answers are not masked by the worker).
+func TestCallRefusesTheEnginesOps(t *testing.T) {
+	e := setup(t, 2, nil)
+	start(t, e, alice, false)
+	w := e.hub.worker(alice)
+	for _, op := range []string{worker.OpEngineTabs, worker.OpEngineEvaluate, worker.OpEngineSnapshot} {
+		if _, err := e.m.Call(context.Background(), alice, op, map[string]any{}); !errors.Is(err, session.ErrEngineOp) {
+			t.Fatalf("%s through Call: %v", op, err)
+		}
+	}
+	if slices.ContainsFunc(w.Ops(), func(op string) bool { return strings.HasPrefix(op, worker.EnginePrefix) }) {
+		t.Fatal("an engine op reached the worker")
+	}
+}
+
 func TestLoginBindsTheTarget(t *testing.T) {
 	e := setup(t, 2, nil)
 	start(t, e, alice, false)
