@@ -90,42 +90,66 @@ _INPUT_KIND_JS = (
   return t.isContentEditable ? 'rich' : 'other';
 }"""
 )
-# Reads a text field back against the value meant for it: {length, expected, complete}, lengths in characters (code
-# points). A field's value as the browser keeps it (line breaks as \n; an input holds none); a contenteditable's
-# rendered text, its non-breaking spaces and trailing line breaks aside, whose layout may differ in white space only.
+# Reads a text field back against the value meant for it: {length, expected, complete, reformatted?}, lengths in
+# characters (code points). A field's value as the browser keeps it: line breaks as \n, and a single-line input holds
+# none (a paste makes them spaces, a value set drops them). A field the page reformats (a mask: 50001 → 50-001, a
+# phone's +48, upper case; a colour, a range's step, a date) holds the requested content when its letters and digits
+# hold it, case aside, with at most 4 more: complete, reformatted. A contenteditable's rendered text must equal the
+# value, its non-breaking spaces and trailing line breaks aside.
 _READ_BACK_JS = (
     """(e, want) => {
   const t = ("""
     + _TARGET_JS
     + r""")(e);
   const cp = (s) => [...s].length;
+  const alnum = (s) => s.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
   if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) {
     let w = want.replace(/\r\n?/g, '\n');
-    if (t instanceof HTMLInputElement) w = w.replace(/\n/g, '');
     const v = t.value;
-    return { length: cp(v), expected: cp(w), complete: v === w || v.trim() === w.trim() };
+    if (t instanceof HTMLInputElement) {
+      const stripped = w.replace(/\n/g, '');
+      w = v === stripped || v.trim() === stripped.trim() ? stripped : w.replace(/\n/g, ' ');
+    }
+    const out = { length: cp(v), expected: cp(w), complete: v === w || v.trim() === w.trim() };
+    if (!out.complete) {
+      const a = alnum(v), b = alnum(w);
+      const nums = (s) => (s.match(/\d+/g) || []).map(Number);
+      const nv = nums(v), nw = nums(w);
+      const set = t instanceof HTMLInputElement &&
+        ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'].includes(t.type);
+      const range = set && t.type === 'range' && Math.abs(Number(v) - Number(w)) <= (Number(t.step) || 1);
+      const same = set && (a === b || (nw.length > 0 && nw.every((n, i) => n === nv[i])));
+      if (range || same || (b !== '' && a.includes(b) && cp(a) - cp(b) <= 4)) {
+        out.complete = true;
+        out.reformatted = true;
+      }
+    }
+    return out;
   }
   const norm = (s) => s.replace(/\r\n?/g, '\n').replace(/ /g, ' ').replace(/\n+$/, '');
-  const flat = (s) => s.replace(/\s+/g, '');
   const v = norm(t.innerText || '');
   const w = norm(want);
-  return { length: cp(v), expected: cp(w), complete: v === w || (w.trim() ? flat(v).includes(flat(w)) : !v.trim()) };
+  return { length: cp(v), expected: cp(w), complete: v === w };
 }"""
 )
 # The fallback, in the isolated world (nothing of it is the page's to see): a field's value through the native
 # setter, then input and change events; a contenteditable's text as one insert into its whole selection. A value
-# longer than the field's maxlength is left alone: the site's own limit stands.
+# longer than the field's maxlength is left alone: the site's own limit stands. The field keeps the focus: a trusted
+# no-op key follows (_check_texts), for editors that take the text on key events.
 _SET_TEXT_JS = (
     """(e, v) => {
   const t = ("""
     + _TARGET_JS
-    + """)(e);
+    + r""")(e);
   if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) {
+    v = v.replace(/\r\n?/g, '\n');
+    if (t instanceof HTMLInputElement) v = v.replace(/\n/g, ' ');
     if (t.maxLength >= 0 && v.length > t.maxLength) return false;
     const proto = t instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(t, v);
     t.dispatchEvent(new Event('input', { bubbles: true }));
     t.dispatchEvent(new Event('change', { bubbles: true }));
+    t.focus();
     return true;
   }
   if (!t.isContentEditable) return false;
@@ -143,6 +167,13 @@ _SET_TEXT_JS = (
   return true;
 }"""
 )
+# Takes the focus from the deepest focused element of e's document (into open shadow roots): Camoufox's typing of a
+# refused paste checks that its field still has the focus before every key.
+_BLUR_JS = """(e) => {
+  let a = e.ownerDocument.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (a) a.blur();
+}"""
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 # Inputs whose values are never shown: passwords, payment card data and one-time codes (by autocomplete, or by a
 # name, id, label or placeholder that clearly means a card number, a CVV/CVC or an SMS/OTP code).
@@ -423,6 +454,9 @@ class BrowserSession:
         self._crashed_tabs: set[Page] = set()  # renderers that died: their tabs are not reopened
         self._recover_wanted = False  # a crash restart is due; a launch or close by main calls it off
         self.pacing = Pacing(settings.pacing)
+        # Dialogs that cut an op short so far (act answers at once with the dialog): an input op that saw one open
+        # sends nothing more to the page.
+        self._dialog_count = 0
         self.ctx: BrowserContext | None = None
         self.incognito = False
         self.crashed = False
@@ -885,6 +919,7 @@ class BrowserSession:
             default=self.clip(dialog.default_value, DIALOG_MAX, page),
         )
         self._dialogs[page] = pending
+        self._dialog_count += 1
         ev = self._dialog_events.get(page)
         if ev is not None:
             ev.set()
@@ -1391,34 +1426,36 @@ class BrowserSession:
 
         return await self.act(page, run)
 
-    async def _put_text(self, page: Page, loc: Locator, kind: str, value: str) -> None:
+    async def _put_text(self, page: Page, loc: Locator, kind: str, value: str) -> bool:
         """Puts value into a text field at once, in place of what it holds: the field focused and its content
         selected, then one trusted insert, which Camoufox makes a person's paste (the site sees the keys, the paste
         and its input events). A paste the page refuses turns into typing at a person's rate (PASTE_WAIT_S): taking
         the focus away stops it. What the field holds then is the read-back's to judge, and its fallback's to mend
-        (_check_texts); so is a field that cannot be focused and selected."""
-        if kind == "set":  # date, time, colour, range: Playwright sets these values itself
-            await loc.fill(value, timeout=10000)
-            return
+        (_check_texts); so is a field that cannot be focused and selected. False when Camoufox's typing still runs
+        after the focus was taken: then nothing more may touch the field (no fallback, no Enter)."""
+        if kind == "set":  # date, time, colour, range: set as they are; the read-back allows the browser's forms
+            await loc.evaluate(_SET_TEXT_JS, value, timeout=5000)
+            return True
         try:
             await loc.select_text(timeout=5000)
         except self.engine.error_types:
-            return
+            return True
         if not value:
             await page.keyboard.press("Delete")
-            return
+            return True
         insert = asyncio.ensure_future(page.keyboard.insert_text(value))
         done, _ = await asyncio.wait({insert}, timeout=PASTE_WAIT_S)
         if insert not in done:
             # Camoufox checks before every key that the field still has the focus, and stops when it has not.
             with contextlib.suppress(*self.engine.error_types):
-                await loc.evaluate("(e) => { const a = e.ownerDocument.activeElement; if (a) a.blur(); }", timeout=5000)
+                await loc.evaluate(_BLUR_JS, timeout=5000)
             await asyncio.wait({insert}, timeout=5)
-        if insert.done():
-            with contextlib.suppress(*self.engine.error_types):
-                insert.result()  # "the page refused the paste and the keys": the read-back tells
-        else:
-            insert.cancel()
+        if not insert.done():
+            insert.cancel()  # only our wait: the typing may go on in the browser
+            return False
+        with contextlib.suppress(*self.engine.error_types):
+            insert.result()  # "the page refused the paste and the keys": the read-back tells
+        return True
 
     async def _read_back(self, loc: Locator, value: str) -> dict[str, Any]:
         try:
@@ -1428,28 +1465,48 @@ class BrowserSession:
             raise OpError(ErrorCode.STALE_REF, msg) from exc
         if not isinstance(got, dict) or not all(isinstance(got.get(k), int) for k in ("length", "expected")):
             raise OpError(ErrorCode.INTERNAL, "the field could not be read back")
-        return {"length": got["length"], "expected": got["expected"], "complete": got.get("complete") is True}
+        out = {"length": got["length"], "expected": got["expected"], "complete": got.get("complete") is True}
+        if got.get("reformatted") is True:
+            out["reformatted"] = True
+        return out
 
-    async def _check_texts(self, texts: list[tuple[Locator, str]], fallback: bool) -> list[dict[str, Any]]:
-        """Reads the fields back once the page had a moment with them; with fallback, a field that does not hold its
-        value gets it once more through the isolated world (_SET_TEXT_JS) and is read again."""
+    async def _check_texts(
+        self, page: Page, texts: list[tuple[Locator, str, bool]], fallback: bool, dialogs: int
+    ) -> list[dict[str, Any]]:
+        """Reads the fields (locator, value, settled) back once the page had a moment with them. With fallback, a
+        field that holds less than its value gets it once more through the isolated world (_SET_TEXT_JS), then a
+        trusted Shift tap (a key up for editors that sync on key events), and is read again. Never for a field whose
+        insert still runs (settled false: it stays incomplete), nor once a dialog opened since the op began (dialogs,
+        the count then): the op was answered without a check."""
         await asyncio.sleep(INPUT_SETTLE_S)
-        got = [await self._read_back(loc, v) for loc, v in texts]
-        redo = [i for i, g in enumerate(got) if not g["complete"]] if fallback else []
+        got = [await self._read_back(loc, v) for loc, v, _ in texts]
+        for g, (_, _, settled) in zip(got, texts, strict=True):
+            if not settled:
+                g["complete"] = False
+        redo = [
+            i
+            for i, g in enumerate(got)
+            if fallback and texts[i][2] and not g["complete"] and g["length"] < g["expected"]
+        ]
         for i in redo:
-            loc, v = texts[i]
+            if self._dialog_count != dialogs:
+                return got
+            loc, v, _ = texts[i]
+            done = False
             with contextlib.suppress(*self.engine.error_types):
-                await loc.evaluate(_SET_TEXT_JS, v, timeout=5000)
+                done = await loc.evaluate(_SET_TEXT_JS, v, timeout=5000) is True
+            if done:
+                await page.keyboard.press("Shift")
         if redo:
             await asyncio.sleep(INPUT_SETTLE_S)
             for i in redo:
-                got[i] = await self._read_back(*texts[i])
+                got[i] = await self._read_back(texts[i][0], texts[i][1])
         return got
 
     async def _text_kind(self, loc: Locator, ref: Any) -> str:
         kind = str(await loc.evaluate(_INPUT_KIND_JS, timeout=5000))
         if kind not in ("text", "rich", "set"):
-            raise OpError(ErrorCode.BAD_REQUEST, f"{ref} is not a text field")
+            raise OpError(ErrorCode.BAD_REQUEST, f"{ref} is not a text field: human: true types keys into it")
         return kind
 
     async def type(self, ref: Any, text: str, submit: bool, human: bool = False) -> dict[str, Any]:
@@ -1463,21 +1520,23 @@ class BrowserSession:
 
         async def run() -> None:
             started = time.monotonic()
+            dialogs = self._dialog_count
             await self.pacing.pause()
             await self._human_move(page, loc)
             if human:
                 await loc.fill("", timeout=10000)
                 deadline = started + HUMAN_TYPE_BUDGET_S
                 typed = await self.pacing.type_into(loc, page.keyboard, text, deadline)
-                check = (await self._check_texts([(loc, text)], fallback=False))[0]
+                check = (await self._check_texts(page, [(loc, text, True)], False, dialogs))[0]
                 check["typed"] = typed
                 if typed < len(text):
                     check["complete"], check["stopped"] = False, "time"
             else:
-                await self._put_text(page, loc, await self._text_kind(loc, ref), text)
-                check = (await self._check_texts([(loc, text)], fallback=True))[0]
+                settled = await self._put_text(page, loc, await self._text_kind(loc, ref), text)
+                check = (await self._check_texts(page, [(loc, text, settled)], True, dialogs))[0]
             checked.update(check)
-            if submit and check["complete"]:
+            # A dialog answered the op already, without a check: nothing more goes to the page.
+            if submit and check["complete"] and self._dialog_count == dialogs:
                 await self.pacing.pause(0.1, 0.4)
                 checked["submitted"] = True
                 await loc.press("Enter", timeout=10000)
@@ -1496,7 +1555,8 @@ class BrowserSession:
 
         async def run() -> None:
             nonlocal done
-            texts: list[tuple[Any, Locator, str]] = []
+            dialogs = self._dialog_count
+            texts: list[tuple[Any, Locator, str, bool]] = []
             for ref, loc, value in locs:
                 await self.pacing.pause(0.1, 0.4)
                 kind = str(await loc.evaluate(_INPUT_KIND_JS, timeout=5000))
@@ -1508,10 +1568,10 @@ class BrowserSession:
                 elif kind == "other":
                     raise OpError(ErrorCode.BAD_REQUEST, f"{ref} is not a field")
                 else:
-                    await self._put_text(page, loc, kind, value)
-                    texts.append((ref, loc, value))
-            got = await self._check_texts([(loc, v) for _, loc, v in texts], fallback=True)
-            checked.extend({"ref": ref, **g} for (ref, _, _), g in zip(texts, got, strict=True))
+                    settled = await self._put_text(page, loc, kind, value)
+                    texts.append((ref, loc, value, settled))
+            got = await self._check_texts(page, [(loc, v, ok) for _, loc, v, ok in texts], True, dialogs)
+            checked.extend({"ref": ref, **g} for (ref, _, _, _), g in zip(texts, got, strict=True))
             done = True
 
         out = await self.act(page, run)

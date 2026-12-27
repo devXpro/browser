@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
 import pytest
 from conftest import ref_of, snapshot, wait_tree
-from fakemain import FakeMain
+from fakemain import FakeMain, MainError
 from pageserver import PageServer
 
 pytestmark = pytest.mark.browser
@@ -37,6 +38,15 @@ async def page_value(m: FakeMain, expr: str) -> Any:
 async def open_editor(m: FakeMain, pages: PageServer) -> str:
     await m.call("page.navigate", {"url": pages.url("/p/editor.html")})
     return await snapshot(m)
+
+
+def any_ref(tree: str, name: str) -> str:
+    """The ref of the first node whose accessible name is name, whatever its role."""
+    for line in tree.split("\n"):
+        m = re.search(r"\[ref=([^\]]+)\]", line)
+        if m and f'"{name}' in line:
+            return m.group(1)
+    raise AssertionError(f"no {name!r} in snapshot:\n{tree}")
 
 
 async def timed(m: FakeMain, op: str, args: dict[str, Any]) -> tuple[dict[str, Any], float]:
@@ -151,3 +161,112 @@ async def test_human_typing_is_key_by_key_and_bounded(main: FakeMain, pages: Pag
     assert 0 < out["typed"] < 1000 and out["length"] == len(got) == out["typed"]
     assert not out.get("submitted")
     assert took < 25
+
+
+# ---------------------------------------------------------------- the review of v1.4.0
+
+
+async def test_a_refused_paste_reaches_an_editor_that_syncs_on_keyup(main: FakeMain, pages: PageServer) -> None:
+    """A paste-refusing editor that posts a hidden copy taken on keyup: the fallback's value is followed by a trusted
+    key, so the copy the form posts holds the whole text, not the few characters typed before the stop."""
+    tree = await open_editor(main, pages)
+    text = post_text()
+    out = await main.call(
+        "page.fill", {"fields": [{"ref": ref_of(tree, "textbox", "Post bez wklejania"), "value": text}]}
+    )
+    hidden = await page_value(main, "document.getElementById('nopastepost').value")
+    print(f"\n[input] refused paste, keyup-synced copy: {len(hidden)} of 3000, {out['fields']}")
+    assert out["fields"][0]["complete"] is True and hidden == text
+
+
+async def test_reformatted_fields_are_complete_and_kept(main: FakeMain, pages: PageServer) -> None:
+    """Fields the page reformats hold the requested content: complete, reformatted, and the page's form kept (no
+    fallback over a mask). A single-line input takes a line break as a space."""
+    tree = await open_editor(main, pages)
+    refs = {
+        n: ref_of(tree, role, n) if role else any_ref(tree, n)
+        for role, n in (
+            ("textbox", "Kod pocztowy"),
+            ("textbox", "Miasto wielkimi"),
+            ("textbox", "Zwykłe pole"),
+            ("", "Głośność"),
+        )
+    }
+    values = {"Kod pocztowy": "50001", "Miasto wielkimi": "wrocław", "Zwykłe pole": "a\nb", "Głośność": "37"}
+    out = await main.call("page.fill", {"fields": [{"ref": refs[n], "value": v} for n, v in values.items()]})
+    print(f"\n[input] reformatted: {out['fields']}")
+    by = {f["ref"]: f for f in out["fields"]}
+    assert by[refs["Kod pocztowy"]] == {
+        "ref": refs["Kod pocztowy"],
+        "length": 6,
+        "expected": 5,
+        "complete": True,
+        "reformatted": True,
+    }
+    assert by[refs["Miasto wielkimi"]]["complete"] is True and by[refs["Miasto wielkimi"]]["reformatted"] is True
+    plain = by[refs["Zwykłe pole"]]
+    assert plain["complete"] is True and "reformatted" not in plain and plain["length"] == plain["expected"]
+    assert by[refs["Głośność"]]["complete"] is True
+    got = await page_value(main, "['zip', 'upper', 'plain', 'range'].map((i) => document.getElementById(i).value)")
+    assert got[:2] == ["50-001", "WROCŁAW"] and got[2] == "a b" and got[3] == "35"
+    # A colour the browser keeps in lower case is the requested one.
+    out = await main.call("page.fill", {"fields": [{"ref": any_ref(tree, "Kolor"), "value": "#FF0000"}]})
+    assert out["fields"][0]["complete"] is True
+    assert await page_value(main, "document.getElementById('colour').value") == "#ff0000"
+
+
+async def test_contenteditable_must_hold_exactly_the_text(main: FakeMain, pages: PageServer) -> None:
+    """A contenteditable that holds more than the text (here its own added line) is not complete."""
+    tree = await open_editor(main, pages)
+    out = await main.call(
+        "page.fill", {"fields": [{"ref": ref_of(tree, "textbox", "Edytor z dopiskiem"), "value": "Krótka odpowiedź."}]}
+    )
+    print(f"\n[input] contenteditable with an added line: {out['fields']}")
+    assert out["fields"][0]["complete"] is False and out["fields"][0]["length"] > out["fields"][0]["expected"]
+    assert (await page_value(main, "document.getElementById('sig').innerText")).count("Krótka odpowiedź.") == 1
+
+
+async def test_a_refused_paste_in_a_shadow_root_stops(main: FakeMain, pages: PageServer) -> None:
+    """In a shadow root the document's active element is the host: the stop blurs the field itself, so the typing
+    ends, the text goes in once, and nothing comes after the answer."""
+    tree = await open_editor(main, pages)
+    text = post_text()
+    out, took = await timed(
+        main, "page.fill", {"fields": [{"ref": ref_of(tree, "textbox", "Odpowiedź w cieniu"), "value": text}]}
+    )
+    deep = "document.getElementById('shadowhost').shadowRoot.getElementById('deep').value"
+    print(f"\n[input] refused paste in a shadow root: {took * 1000:.0f} ms, {out['fields']}")
+    assert out["fields"][0]["complete"] is True and await page_value(main, deep) == text
+    await asyncio.sleep(1.5)
+    assert await page_value(main, deep) == text, "keys came after the answer"
+
+
+async def test_no_enter_after_a_dialog_cut_the_type_short(main: FakeMain, pages: PageServer) -> None:
+    """A dialog the input opened answers the op at once, without a check: once the dialog is answered, the rest of
+    the op sends nothing more to the page (no fallback, no Enter)."""
+    tree = await open_editor(main, pages)
+    out = await main.call(
+        "page.type", {"ref": ref_of(tree, "textbox", "Pole z alertem"), "text": "abc", "submit": True}
+    )
+    assert out.get("dialog", {}).get("type") == "alert" and "complete" not in out, out
+    await main.call("page.dialog", {"accept": True})
+    await asyncio.sleep(2.5)
+    assert await page_value(main, "document.getElementById('alarmsent').textContent") == "alarm nie wysłany"
+
+
+async def test_maxlength_counts_a_line_break_once(main: FakeMain, pages: PageServer) -> None:
+    """A field keeps \\r\\n as one character: the fallback measures the value against maxlength as the field will."""
+    tree = await open_editor(main, pages)
+    out = await main.call(
+        "page.fill", {"fields": [{"ref": ref_of(tree, "textbox", "Krótki kod"), "value": "abcde\r\nfghi"}]}
+    )
+    print(f"\n[input] maxlength 10, a 10-character value with \\r\\n: {out['fields']}")
+    assert out["fields"][0]["complete"] is True
+    assert await page_value(main, "document.getElementById('nopaste10').value") == "abcde\nfghi"
+
+
+async def test_type_into_a_widget_points_to_human(main: FakeMain, pages: PageServer) -> None:
+    tree = await open_editor(main, pages)
+    with pytest.raises(MainError) as exc:
+        await main.call("page.type", {"ref": ref_of(tree, "checkbox", "Zgoda"), "text": "x"})
+    assert exc.value.code == "bad_request" and "human: true" in exc.value.message

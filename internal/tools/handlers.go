@@ -818,15 +818,21 @@ func (s *Service) drag(ctx context.Context, c session.Caller, a *answer, in drag
 
 // inputCheck is how much of a text a field holds after browser_type or browser_fill, as the worker read it back:
 // characters in the field, characters meant for it, and whether it holds all of them.
+// Reformatted: the page reformatted the value (a mask, upper case), and the field holds all of its content.
 type inputCheck struct {
-	Ref      string `json:"ref,omitempty"`
-	Length   *int   `json:"length"`
-	Expected int    `json:"expected"`
-	Complete bool   `json:"complete"`
+	Ref         string `json:"ref,omitempty"`
+	Length      *int   `json:"length"`
+	Expected    int    `json:"expected"`
+	Complete    bool   `json:"complete"`
+	Reformatted bool   `json:"reformatted"`
 }
 
 func (c inputCheck) data() map[string]any {
-	return map[string]any{"length": *c.Length, "expected": c.Expected, "complete": c.Complete}
+	m := map[string]any{"length": *c.Length, "expected": c.Expected, "complete": c.Complete}
+	if c.Reformatted {
+		m["reformatted"] = true
+	}
+	return m
 }
 
 // errUnchecked is an input the worker could not read back: a dialog the page opened cut it short.

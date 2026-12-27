@@ -1280,11 +1280,13 @@ func TestInputIsReadBack(t *testing.T) {
 	}
 
 	ok := map[string]any{"ref": "e5", "length": 3000, "expected": 3000, "complete": true}
-	set(nil, map[string]any{"filled": 2, "fields": []any{ok}})
+	zip := map[string]any{"ref": "e8", "length": 6, "expected": 5, "complete": true, "reformatted": true}
+	set(nil, map[string]any{"filled": 3, "fields": []any{ok, zip}})
 	res, all = call(t, cs, "browser_fill", map[string]any{"fields": []map[string]string{
-		{"ref": "e5", "value": long}, {"ref": "e6", "value": "true"}}})
+		{"ref": "e5", "value": long}, {"ref": "e6", "value": "true"}, {"ref": "e8", "value": "50001"}}})
 	if res.IsError || !strings.Contains(text(res), "e5 holds 3000 of 3000") ||
-		!strings.Contains(all, `"fields":[{"complete":true,"expected":3000,"length":3000,"ref":"e5"}]`) {
+		!strings.Contains(all, `"fields":[{"complete":true,"expected":3000,"length":3000,"ref":"e5"},`+
+			`{"complete":true,"expected":5,"length":6,"ref":"e8","reformatted":true}]`) {
 		t.Fatalf("complete fill: %s", all)
 	}
 

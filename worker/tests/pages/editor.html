@@ -18,6 +18,25 @@
 <!-- An editor that refuses a paste (as some sites do): Camoufox then types the text key by key at a person's rate,
      minutes for a long post. -->
 <label>Odpowiedź bez wklejania <textarea id="nopaste" rows="4" cols="80"></textarea></label>
+<!-- A paste-refusing editor that posts a hidden copy, taken on keyup. -->
+<label>Post bez wklejania <textarea id="nopastebb" rows="4" cols="80"></textarea></label>
+<textarea id="nopastepost" hidden></textarea>
+<label>Krótki kod <textarea id="nopaste10" rows="1" cols="20" maxlength="10"></textarea></label>
+<!-- Fields the page reformats: a postal code mask, upper case, a colour, a range with steps. -->
+<label>Kod pocztowy <input id="zip"></label>
+<label>Miasto wielkimi <input id="upper"></label>
+<label>Kolor <input id="colour" type="color"></label>
+<label>Głośność <input id="range" type="range" min="0" max="100" step="5"></label>
+<label>Zwykłe pole <input id="plain"></label>
+<label><input id="agree" type="checkbox"> Zgoda</label>
+<!-- A visual editor that adds its own line to what it holds. -->
+<div id="sig" contenteditable="true" role="textbox" aria-label="Edytor z dopiskiem"
+     style="min-height:2em;border:1px solid #888"></div>
+<!-- A paste-refusing textarea in a shadow root. -->
+<div id="shadowhost"></div>
+<!-- A field whose first input opens an alert; its form says when it was sent. -->
+<form id="alarmform"><label>Pole z alertem <input id="alarm"></label></form>
+<p id="alarmsent">alarm nie wysłany</p>
 <!-- Fields that keep only part of a long text: a script that cuts the value, and a maxlength. -->
 <label>Krótki opis <textarea id="short" rows="2" cols="80"></textarea></label>
 <label>Tytuł <input id="title" maxlength="40"></label>
@@ -37,6 +56,32 @@ nopaste.addEventListener('paste', (e) => e.preventDefault());
 for (const el of [slow, bb, ce, nopaste]) {
   for (const ev of ['keydown', 'keypress', 'beforeinput', 'input']) el.addEventListener(ev, busy);
 }
+const nopastebb = document.getElementById('nopastebb');
+const nopastepost = document.getElementById('nopastepost');
+nopastebb.addEventListener('paste', (e) => e.preventDefault());
+nopastebb.addEventListener('keyup', () => { nopastepost.value = nopastebb.value; });
+document.getElementById('nopaste10').addEventListener('paste', (e) => e.preventDefault());
+const zip = document.getElementById('zip');
+zip.addEventListener('input', () => {
+  const d = zip.value.replace(/\D/g, '').slice(0, 5);
+  zip.value = d.length > 2 ? d.slice(0, 2) + '-' + d.slice(2) : d;
+});
+const upper = document.getElementById('upper');
+upper.addEventListener('input', () => { upper.value = upper.value.toUpperCase(); });
+const sig = document.getElementById('sig');
+sig.addEventListener('input', () => setTimeout(() => {
+  if (!sig.innerText.includes('— z forum')) sig.appendChild(document.createTextNode(' — z forum'));
+}, 0));
+const host = document.getElementById('shadowhost');
+const root = host.attachShadow({ mode: 'open' });
+root.innerHTML = '<label>Odpowiedź w cieniu <textarea id="deep" rows="3" cols="60"></textarea></label>';
+root.getElementById('deep').addEventListener('paste', (e) => e.preventDefault());
+let alarmed = false;
+document.getElementById('alarm').addEventListener('input', () => { if (!alarmed) { alarmed = true; alert('Uwaga!'); } });
+document.getElementById('alarmform').addEventListener('submit', (e) => {
+  e.preventDefault();
+  document.getElementById('alarmsent').textContent = 'alarm wysłany';
+});
 const sync = () => { post.value = bb.value; };
 bb.addEventListener('keyup', sync);
 for (const b of document.querySelectorAll('#toolbar button')) {

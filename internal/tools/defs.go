@@ -96,14 +96,16 @@ var Defs = []Def{
 		"Puts text into the field ref, replacing what it holds: the whole text at once, as a person's paste, " +
 			"whatever its length. human: true types it key by key at a person's pace instead (slow: a long text may " +
 			"not fit in one call, and then only part of it is typed). The field is read back: the answer gives " +
-			"length (characters the field holds), expected and complete; a field that holds only part of the text " +
+			"length (characters the field holds), expected and complete (reformatted when the page reformatted it, as " +
+			"a mask does, and it holds the whole text); a field that holds only part of the text " +
 			"is an error that says how much went in (\"inserted N of M\"), never a success. submit presses Enter only " +
 			"when the field holds the whole text. Check complete before you submit a form. Never type a password: " +
 			"log in with browser_login. The text is not repeated in the answer."},
 	{"browser_fill", "Fill fields", "Fills several fields at once.", Write,
 		"Fills fields, a list of {ref, value}, at once: a text field gets its whole value in one insert, whatever " +
 			"its length; a checkbox takes true or false, a select an option. Text fields are read back: fields " +
-			"gives each one's length (characters it holds), expected and complete. If any field holds only part of " +
+			"gives each one's length (characters it holds), expected and complete (reformatted when the page " +
+			"reformatted the value, as a mask does, and the field holds all of it). If any field holds only part of " +
 			"its value, the call is an error that says how much went in (\"inserted N of M\"), never a success. " +
 			"Check complete before you submit a form. Never fill a password: log in with browser_login. The values " +
 			"are not repeated in the answer."},
