@@ -270,3 +270,76 @@ async def test_type_into_a_widget_points_to_human(main: FakeMain, pages: PageSer
     with pytest.raises(MainError) as exc:
         await main.call("page.type", {"ref": ref_of(tree, "checkbox", "Zgoda"), "text": "x"})
     assert exc.value.code == "bad_request" and "human: true" in exc.value.message
+
+
+# ---------------------------------------------------------------- the live view: the person's paste, the agent's taps
+
+PART_BYTES = 6000  # LivePastePartBytes: main passes the viewer's parts on as they are
+
+
+def parts_of(text: str, size: int = PART_BYTES) -> list[str]:
+    """text in parts of at most size UTF-8 bytes, split on character boundaries, as a viewer splits a paste."""
+    out, cur = [], ""
+    for ch in text:
+        if len((cur + ch).encode()) > size:
+            out.append(cur)
+            cur = ""
+        cur += ch
+    return [*out, cur] if cur else out
+
+
+async def test_live_paste_goes_in_at_the_caret_part_by_part(main: FakeMain, pages: PageServer) -> None:
+    """The person's «Вставить»: a 9000-character Cyrillic paste in 6000-byte parts (as the hub's 8 KiB cap makes the
+    viewer send it) goes in at the caret of the focused field, each part at once, after the text already there."""
+    tree = await open_editor(main, pages)
+    ref = ref_of(tree, "textbox", "Szybka odpowiedź")
+    await main.call("page.type", {"ref": ref, "text": "Начало: "})
+    text = post_text(9000)
+    parts = parts_of(text)
+    assert len(parts) >= 3 and all(len(p.encode()) <= PART_BYTES for p in parts)
+    for part in parts:
+        out, took = await timed(main, "input.paste", {"text": part})
+        print(f"\n[input] live paste part of {len(part)}: {took * 1000:.0f} ms, {out}")
+        assert out == {"focused": True, "inserted": len(part), "sent": len(part)}
+        assert took < 1.5
+    assert await page_value(main, "document.getElementById('slow').value") == "Начало: " + text
+
+
+async def test_live_paste_into_a_refusing_editor_and_nowhere(main: FakeMain, pages: PageServer) -> None:
+    """A paste the page refuses still goes in whole at the caret, with no key after the answer; with no field
+    focused nothing goes in and the answer says so."""
+    tree = await open_editor(main, pages)
+    await main.call("page.click", {"ref": ref_of(tree, "textbox", "Odpowiedź bez wklejania")})
+    text = post_text(2000)
+    out, took = await timed(main, "input.paste", {"text": text})
+    print(f"\n[input] live paste into a paste-refusing editor: {took * 1000:.0f} ms, {out}")
+    assert out == {"focused": True, "inserted": 2000, "sent": 2000} and took < 5
+    await asyncio.sleep(1.5)
+    assert await page_value(main, "document.getElementById('nopaste').value") == text
+    await page_value(main, "(document.activeElement.blur(), 0)")
+    assert await main.call("input.paste", {"text": "nic"}) == {"focused": False, "inserted": 0, "sent": 3}
+
+
+async def test_agent_clicks_go_to_the_live_view_as_taps(main: FakeMain, pages: PageServer) -> None:
+    """While the live stream runs, every click of the agent is an event tap: fractions of the page's area (the live
+    frame), for the viewer's ripple; with no stream, none."""
+    tree = await open_editor(main, pages)
+    button = ref_of(tree, "button", "Wyślij post")
+    main.clear_events("tap")
+    await main.call("page.click", {"ref": button})
+    await asyncio.sleep(0.5)
+    assert not [e for e in main.events if e["ev"] == "tap"], "a tap with no live stream"
+    await main.call("live.start", {"fps": 5, "quality": 50})
+    try:
+        box = await page_value(
+            main,
+            "(() => { const r = document.querySelector('#reply button[type=submit]').getBoundingClientRect();"
+            " return [(r.left + r.width / 2) / innerWidth, (r.top + r.height / 2) / innerHeight]; })()",
+        )
+        await main.call("page.click", {"ref": button})
+        tap = await main.wait_event("tap", timeout=5)
+        print(f"\n[input] tap {tap}, the button's centre {box}")
+        assert set(tap) == {"ev", "x", "y"} and 0 <= tap["x"] <= 1 and 0 <= tap["y"] <= 1
+        assert abs(tap["x"] - box[0]) < 0.02 and abs(tap["y"] - box[1]) < 0.02
+    finally:
+        await main.call("live.stop")

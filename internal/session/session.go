@@ -160,6 +160,9 @@ type Config struct {
 	ReconcileEvery time.Duration
 	StrayAge       time.Duration
 	DeleteRetry    time.Duration
+	// Address checks an address the person typed in the live view's address bar by the rules of the assistant's
+	// browser_navigate (tools.LiveAddress): the address the browser opens, or false. Nil refuses every one.
+	Address func(raw string) (string, bool)
 	// FillEngine is vault's fill engine the Vault fills run (fill.New's, with the protocol's timings, when nil; tests
 	// shorten them).
 	FillEngine *fill.Engine

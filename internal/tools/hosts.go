@@ -119,3 +119,15 @@ func ipv4Part(s string) (uint64, bool) {
 	n, err := strconv.ParseUint(s, base, 32)
 	return n, err == nil
 }
+
+// LiveAddress is the check of an address the person typed in the live view's address bar (session.Config.Address):
+// the rules of browser_navigate, a bare host with https://, never an address inside the server.
+func LiveAddress(self []string) func(raw string) (string, bool) {
+	return func(raw string) (string, bool) {
+		u, err := checkURL("url", raw)
+		if err != nil || internalURL(u, self) {
+			return "", false
+		}
+		return u, true
+	}
+}

@@ -73,6 +73,7 @@ SCREEN_STOPPED_PREFIXES = ("page.", "tabs.")
 SCREEN_STOPPED_OPS = frozenset({"upload"})
 MAX_STREAM = 1536 * 1024 * 1024
 MAX_TEXT = 4096
+MAX_PASTE = 8192  # one part of a paste: main passes parts of at most LivePastePartBytes (6000) on
 MAX_TYPE = 20000
 _FILE_NAME = re.compile(r"^[^/\\\x00]{1,200}$")
 
@@ -153,6 +154,8 @@ class Ops:
         self._live = live
         self._xinput = xinput
         self._focus = focus
+        # The agent's clicks show in the live view as taps while its stream runs.
+        session.taps = lambda: self._live.running
         # The person's input goes to the page one op at a time, in the order it came: a text typed at a person's
         # cadence takes a while, and the next key waits for it.
         self._input = asyncio.Lock()
@@ -213,6 +216,7 @@ class Ops:
             "input.wheel": self.input_wheel,
             "input.key": self.input_key,
             "input.text": self.input_text,
+            "input.paste": self.input_paste,
         }
 
     def known(self, op: str) -> bool:
@@ -587,6 +591,20 @@ class Ops:
         if phase != "up":
             self._focus.kick()
         return _sent(sent)
+
+    async def input_paste(self, req: Request) -> dict[str, Any]:
+        """The person's paste in the live view, one part of it: inserted at once at the caret of the focused field.
+        Answers focused, inserted and sent (BrowserSession.paste)."""
+        text = _get(req.args, "text", str, required=True)
+        if len(text.encode()) > MAX_PASTE:
+            raise OpError(ErrorCode.TOO_LARGE, "a part of a paste is over 8 KiB")
+        self._live.keepalive()
+        async with self._input:
+            out = await self._b.paste(text)
+            if out["focused"]:
+                await self._b.note_typed(text)
+        self._focus.kick()
+        return out
 
     async def input_text(self, req: Request) -> dict[str, Any]:
         text = _get(req.args, "text", str, required=True)

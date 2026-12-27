@@ -194,6 +194,11 @@ func (m *Manager) onEvent(s *Session, e worker.Event) {
 		if e.Decode(&f) == nil {
 			m.relayFocus(s, f)
 		}
+	case worker.EventTap:
+		var t worker.Tap
+		if e.Decode(&t) == nil && unit(t.X) && unit(t.Y) {
+			m.relayTap(s, *t.X, *t.Y)
+		}
 	case worker.EventDialog:
 		var d struct {
 			Type    string `json:"type"`

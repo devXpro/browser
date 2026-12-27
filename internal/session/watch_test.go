@@ -27,8 +27,9 @@ type watcher struct {
 	first  string
 	states chan string
 	frames chan []byte
-	// focus are the module's `focus` messages.
+	// focus are the module's `focus` messages; notes its `notice` and `tap` messages.
 	focus chan string
+	notes chan string
 }
 
 func watchLive(t *testing.T, e *env, p store.Person, id string) *watcher {
@@ -50,7 +51,7 @@ func watchLive(t *testing.T, e *env, p store.Person, id string) *watcher {
 		t.Fatal(err)
 	}
 	w := &watcher{ws: ws, first: string(first), states: make(chan string, 100), frames: make(chan []byte, 100),
-		focus: make(chan string, 100)}
+		focus: make(chan string, 100), notes: make(chan string, 100)}
 	go func() {
 		for {
 			typ, b, err := ws.Read(context.Background())
@@ -64,6 +65,8 @@ func watchLive(t *testing.T, e *env, p store.Person, id string) *watcher {
 				w.states <- string(b)
 			case bytes.Contains(b, []byte(`"t":"focus"`)):
 				w.focus <- string(b)
+			case bytes.Contains(b, []byte(`"t":"notice"`)), bytes.Contains(b, []byte(`"t":"tap"`)):
+				w.notes <- string(b)
 			}
 		}
 	}()

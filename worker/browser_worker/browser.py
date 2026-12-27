@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         BrowserContext,
         Dialog,
         Download,
+        ElementHandle,
         FileChooser,
         Frame,
         Locator,
@@ -173,6 +174,52 @@ _BLUR_JS = """(e) => {
   let a = e.ownerDocument.activeElement;
   while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
   if (a) a.blur();
+}"""
+# The live view's paste (BrowserSession.paste), in the isolated world: the focused editable field of this frame (into
+# open shadow roots), or null; how many characters a field holds and how many its selection covers; and the fallback,
+# text at the caret (a maxlength stands), the field focused again for the next part.
+_FOCUSED_EDITABLE_JS = r"""() => {
+  if (!document.hasFocus()) return null;
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!a || a.disabled || a.readOnly) return null;
+  if (a instanceof HTMLTextAreaElement) return a;
+  if (a instanceof HTMLInputElement) {
+    return ['text', 'search', 'url', 'tel', 'email', 'password', 'number'].includes(a.type) ? a : null;
+  }
+  return a.isContentEditable ? a : null;
+}"""
+_FIELD_LENGTH_JS = r"""(e) => {
+  const cp = (s) => [...s].length;
+  if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) {
+    let sel = '';
+    try { sel = e.value.slice(e.selectionStart ?? 0, e.selectionEnd ?? 0); } catch (_) { sel = ''; }
+    return { length: cp(e.value), selected: cp(sel) };
+  }
+  const s = e.ownerDocument.getSelection();
+  const inside = s && s.rangeCount && e.contains(s.getRangeAt(0).commonAncestorContainer);
+  return { length: cp((e.innerText || '').replace(/\n+$/, '')), selected: inside ? cp(s.toString()) : 0 };
+}"""
+_INSERT_AT_CARET_JS = r"""(e, v) => {
+  if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) {
+    if (e instanceof HTMLInputElement) v = v.replace(/\n/g, ' ');
+    let s = e.value.length, end = e.value.length;
+    try { s = e.selectionStart ?? s; end = e.selectionEnd ?? end; } catch (_) { /* no caret in this type */ }
+    if (e.maxLength >= 0 && e.value.length - (end - s) + v.length > e.maxLength) return false;
+    try {
+      e.setRangeText(v, s, end, 'end');
+    } catch (_) {
+      const proto = e instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, e.value + v);
+    }
+    e.focus();
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  if (!e.isContentEditable) return false;
+  e.focus();
+  return e.ownerDocument.execCommand('insertText', false, v);
 }"""
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 # Inputs whose values are never shown: passwords, payment card data and one-time codes (by autocomplete, or by a
@@ -457,6 +504,8 @@ class BrowserSession:
         # Dialogs that cut an op short so far (act answers at once with the dialog): an input op that saw one open
         # sends nothing more to the page.
         self._dialog_count = 0
+        # Whether the agent's clicks go to the live view as taps (the worker's Ops: while the live stream runs).
+        self.taps: Callable[[], bool] = lambda: False
         self.ctx: BrowserContext | None = None
         self.incognito = False
         self.crashed = False
@@ -1386,6 +1435,23 @@ class BrowserSession:
                 return x - box["x"], y - box["y"]
         return None
 
+    async def _tap(self, page: Page, loc: Locator, pos: tuple[float, float] | None) -> None:
+        """Tells a person watching the live view where the agent clicks (event tap: fractions of the page's area,
+        which is the live frame), for the viewer's ripple. Only while the live stream runs (taps)."""
+        if not self.taps():
+            return
+        try:
+            await loc.scroll_into_view_if_needed(timeout=3000)
+            box = await loc.bounding_box(timeout=3000)
+            size = await asyncio.wait_for(page.evaluate("() => [innerWidth, innerHeight]"), 2)
+        except Exception:
+            return
+        if not box or not isinstance(size, list) or len(size) != 2 or not all(_num(v) and v > 0 for v in size):
+            return
+        x = box["x"] + (pos[0] if pos is not None else box["width"] / 2)
+        y = box["y"] + (pos[1] if pos is not None else box["height"] / 2)
+        self._emit("tap", x=round(_unit(x / size[0]), 4), y=round(_unit(y / size[1]), 4))
+
     async def click(self, ref: Any, button: str, count: int) -> dict[str, Any]:
         page = self.page()
         loc = await self._resolve(ref)
@@ -1393,6 +1459,7 @@ class BrowserSession:
         async def run() -> None:
             await self.pacing.pause()
             pos = await self._human_move(page, loc)
+            await self._tap(page, loc, pos)
             kwargs: dict[str, Any] = {"button": button, "click_count": count, "timeout": 15000}
             if pos is not None:
                 kwargs["position"] = {"x": pos[0], "y": pos[1]}
@@ -1443,12 +1510,19 @@ class BrowserSession:
         if not value:
             await page.keyboard.press("Delete")
             return True
+        return await self._insert_text(page, loc, value)
+
+    async def _insert_text(self, page: Page, field: Locator | ElementHandle, value: str) -> bool:
+        """One trusted insert of value at the focused field's caret (replacing its selection): Camoufox's person's
+        paste, bounded by PASTE_WAIT_S. A paste the page refused has turned into typing at a person's rate by then:
+        taking the focus from field stops it. False when that typing still runs after the stop: then nothing more may
+        touch the field. The caller reads the field back."""
         insert = asyncio.ensure_future(page.keyboard.insert_text(value))
         done, _ = await asyncio.wait({insert}, timeout=PASTE_WAIT_S)
         if insert not in done:
             # Camoufox checks before every key that the field still has the focus, and stops when it has not.
-            with contextlib.suppress(*self.engine.error_types):
-                await loc.evaluate(_BLUR_JS, timeout=5000)
+            with contextlib.suppress(*self.engine.error_types, TimeoutError):
+                await asyncio.wait_for(field.evaluate(_BLUR_JS), 5)
             await asyncio.wait({insert}, timeout=5)
         if not insert.done():
             insert.cancel()  # only our wait: the typing may go on in the browser
@@ -1456,6 +1530,65 @@ class BrowserSession:
         with contextlib.suppress(*self.engine.error_types):
             insert.result()  # "the page refused the paste and the keys": the read-back tells
         return True
+
+    async def paste(self, text: str) -> dict[str, Any]:
+        """The person's paste in the live view: text inserted at once at the caret of the active tab's focused field
+        (_insert_text, then at the caret through the isolated world for what did not go in). Answers focused (an
+        editable field had the focus), inserted (characters the field gained) and sent (characters of text, line
+        breaks as a field keeps them)."""
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        out: dict[str, Any] = {"focused": False, "inserted": 0, "sent": len(text)}
+        page = self._active
+        if page is None or page.is_closed() or page in self._dialogs:
+            return out
+        field = await self._focused_field(page)
+        if field is None:
+            return out
+        out["focused"] = True
+        try:
+            base = await self._field_length(field, keep=True)
+            settled = await self._insert_text(page, field, text)
+            await asyncio.sleep(INPUT_SETTLE_S)
+            got = await self._field_length(field) - base
+            if settled and 0 <= got < len(text):
+                # A refused paste typed a first part before it was stopped: the rest goes in at the caret, then a
+                # trusted Shift tap for editors that take the text on key events.
+                done = False
+                with contextlib.suppress(*self.engine.error_types, TimeoutError):
+                    done = await asyncio.wait_for(field.evaluate(_INSERT_AT_CARET_JS, text[got:]), 5) is True
+                if done:
+                    await page.keyboard.press("Shift")
+                await asyncio.sleep(INPUT_SETTLE_S)
+                got = await self._field_length(field) - base
+            out["inserted"] = max(0, min(got, len(text)))
+        except (*self.engine.error_types, TimeoutError):
+            pass  # the field went away: nothing more is known to have gone in
+        finally:
+            with contextlib.suppress(Exception):
+                await field.dispose()
+        return out
+
+    async def _focused_field(self, page: Page) -> ElementHandle | None:
+        """The editable field that has the focus in some frame of page, from the isolated world, or None."""
+        for frame in list(page.frames):
+            handle = None
+            with contextlib.suppress(Exception):
+                handle = await asyncio.wait_for(frame.evaluate_handle(_FOCUSED_EDITABLE_JS), 2)
+            if handle is None:
+                continue
+            el = handle.as_element()
+            if el is not None:
+                return el
+            with contextlib.suppress(Exception):
+                await handle.dispose()
+        return None
+
+    async def _field_length(self, field: ElementHandle, keep: bool = False) -> int:
+        """Characters the field holds; with keep, only those its selection does not cover (what an insert keeps)."""
+        got = await asyncio.wait_for(field.evaluate(_FIELD_LENGTH_JS), 5)
+        if not isinstance(got, dict) or not all(isinstance(got.get(k), int) for k in ("length", "selected")):
+            raise TimeoutError("the field could not be read")
+        return int(got["length"]) - (int(got["selected"]) if keep else 0)
 
     async def _read_back(self, loc: Locator, value: str) -> dict[str, Any]:
         try:

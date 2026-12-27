@@ -69,6 +69,7 @@ const (
 	OpInputWheel    = "input.wheel"
 	OpInputKey      = "input.key"
 	OpInputText     = "input.text"
+	OpInputPaste    = "input.paste" // a part of the person's paste in the live view, inserted at once at the caret
 	// The fill engine's operations (main's own Vault fills only, never an assistant's tool): Paseo's seven browser
 	// calls on the session's tabs, the fill's window and the values' hand-over to the worker's guards. Their answers
 	// are not masked by the worker (SR-B L4): nothing of them may reach a tool, a log or an event.
@@ -93,6 +94,7 @@ const (
 	EventStopped     = "stopped"   // the worker closed its browser cleanly (memory): the session ends, saved
 	EventFrameRate   = "live_frame_rate"
 	EventFocus       = "focus" // the focused field while the person controls the live view (JK)
+	EventTap         = "tap"   // where the agent clicked, while the live stream runs: x and y, 0..1 of the frame
 )
 
 // Timeouts main enforces (design §2: every op has one, 30 s by default, navigation 45 s).
@@ -184,6 +186,20 @@ type Focus struct {
 	Y        *float64 `json:"y"`
 	W        *float64 `json:"w"`
 	H        *float64 `json:"h"`
+}
+
+// Tap is a tap event: where the agent clicked, as fractions of the live frame.
+type Tap struct {
+	X *float64 `json:"x"`
+	Y *float64 `json:"y"`
+}
+
+// Pasted is the answer of OpInputPaste: whether an editable field had the focus, the characters it gained, and the
+// characters of the part as a field keeps them (line breaks as \n).
+type Pasted struct {
+	Focused  bool `json:"focused"`
+	Inserted int  `json:"inserted"`
+	Sent     int  `json:"sent"`
 }
 
 // Download is a download as the worker names it in its events and in downloads.list (open in the design).

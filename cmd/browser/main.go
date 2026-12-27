@@ -118,12 +118,13 @@ func run(log *slog.Logger) error {
 	} else {
 		vault.Start(people)
 	}
+	self := tools.SelfHosts()
 	sessions := session.New(session.Config{Hub: &hubapi.Client{D: requests, Kind: workerKind}, Store: st,
-		Vault: vault, Outbox: ob, Log: log})
+		Vault: vault, Outbox: ob, Log: log, Address: tools.LiveAddress(self)})
 	fill.m = sessions
 	go sessions.Run(ctx)
 	svc := &tools.Service{Sessions: sessions, Vault: vault, Store: st, Issuer: issuer, Module: module,
-		Version: version, Log: log, Self: tools.SelfHosts(), HubReady: func() bool {
+		Version: version, Log: log, Self: self, HubReady: func() bool {
 			polled := requests.LastPoll()
 			return !polled.IsZero() && time.Since(polled) < 2*time.Minute
 		}}

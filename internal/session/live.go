@@ -797,7 +797,32 @@ func offerLatest(ch chan []byte, f []byte) {
 	}
 }
 
-// viewerMsg is one message of the viewer (P3: pointer, wheel, key, text, done, hello).
+// The live messages of the person's address bar, «Вставить» and the agent's ripple (LIVE-SPEC; the hub's
+// contract names them LiveMsgPaste, LiveMsgNavigate, LiveMsgReload, LiveMsgTap, LiveMsgNotice), with the notice codes
+// viewers know (LiveNotice…) and the paste's limit (LivePasteMax). A viewer sends a paste in parts of at most
+// LivePastePartBytes (6000) bytes; any part within the read limit (viewerText) is taken.
+const (
+	liveMsgPaste    = "paste"
+	liveMsgNavigate = "navigate"
+	liveMsgReload   = "reload"
+	liveMsgTap      = "tap"
+	liveMsgNotice   = "notice"
+
+	liveTapByAgent = "agent"
+
+	noticeAddressRefused = "address_refused"
+	noticeNothingFocused = "nothing_focused"
+	noticePastePartial   = "paste_partial"
+	noticePasteDone      = "paste_done"
+
+	// livePasteMax is the most characters of one paste that go in, over all its parts.
+	livePasteMax = 20000
+	// livePasteMaxParts bounds a paste's parts: livePasteMax characters of 4 bytes each, in parts made smaller by
+	// JSON's escapes, fit well within it.
+	livePasteMaxParts = 64
+)
+
+// viewerMsg is one message of the viewer (P3: pointer, wheel, key, text, done, hello; paste, navigate, reload).
 type viewerMsg struct {
 	T      string   `json:"t"`
 	Phase  string   `json:"phase"`
@@ -810,11 +835,25 @@ type viewerMsg struct {
 	Code   string   `json:"code"`
 	Mods   []string `json:"mods"`
 	Text   string   `json:"text"`
+	URL    string   `json:"url"`
+	Part   int      `json:"part"`
+	Parts  int      `json:"parts"`
+}
+
+// pasting is the person's paste under way in one viewer, part by part as it comes.
+type pasting struct {
+	next     int  // the part expected next; 0 with no paste under way
+	parts    int  // the paste's parts
+	skip     bool // nothing editable had the focus at its first part: the other parts are ignored
+	runes    int  // characters passed to the worker, within livePasteMax
+	sent     int  // characters the person pasted, as a field keeps them
+	inserted int  // characters the fields gained
 }
 
 // readViewer turns the viewer's messages into the worker's input ops, in order. Text the person types (a code, a
 // password on a site) goes to the worker and nowhere else: it is never logged.
 func (m *Manager) readViewer(ctx context.Context, s *Session, v *viewer, conn *worker.Conn) {
+	var paste pasting
 	for {
 		typ, data, err := v.ws.Read(ctx)
 		if err != nil {
@@ -828,6 +867,7 @@ func (m *Manager) readViewer(ctx context.Context, s *Session, v *viewer, conn *w
 			continue
 		}
 		op, args, ok := inputOp(msg)
+		action := msg.T == liveMsgPaste || msg.T == liveMsgNavigate || msg.T == liveMsgReload
 		switch {
 		case msg.T == "done":
 			_ = m.Resolve(s.P, "")
@@ -838,7 +878,7 @@ func (m *Manager) readViewer(ctx context.Context, s *Session, v *viewer, conn *w
 		case msg.T == "take":
 			m.take(s, v)
 			continue
-		case !ok || conn == nil:
+		case !ok && !action || conn == nil:
 			continue
 		}
 		m.mu.Lock()
@@ -851,6 +891,10 @@ func (m *Manager) readViewer(ctx context.Context, s *Session, v *viewer, conn *w
 			s.Live.lastInput = s.LastCall
 		}
 		m.mu.Unlock()
+		if action {
+			m.liveAction(ctx, s, v, conn, msg, &paste)
+			continue
+		}
 		cctx, cancel := context.WithTimeout(ctx, inputTimeout)
 		// The person's input is a page op too: it waits behind a Vault fill (SR2 H1), and is dropped after inputTimeout.
 		if s.gate.acquire(cctx, false) == nil {
@@ -860,6 +904,135 @@ func (m *Manager) readViewer(ctx context.Context, s *Session, v *viewer, conn *w
 		cancel()
 		clear(args)
 	}
+}
+
+// liveAction runs the person's paste, navigate or reload of the live view (LIVE-SPEC), in order with their other
+// input and behind a Vault fill as it is; a paste's text, like typed text, is never logged.
+func (m *Manager) liveAction(ctx context.Context, s *Session, v *viewer, conn *worker.Conn, msg viewerMsg, p *pasting) {
+	call := func(op string, args map[string]any, timeout time.Duration) (json.RawMessage, error) {
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := s.gate.acquire(cctx, false); err != nil {
+			return nil, err
+		}
+		defer s.gate.release(false)
+		return conn.Call(cctx, op, args, timeout)
+	}
+	switch msg.T {
+	case liveMsgPaste:
+		m.livePaste(v, msg, p, call)
+	case liveMsgNavigate:
+		u, ok := "", false
+		if m.cfg.Address != nil {
+			u, ok = m.cfg.Address(msg.URL)
+		}
+		if !ok {
+			sendNotice(v, noticeAddressRefused, 0, 0)
+			return
+		}
+		res, err := call(worker.OpNavigate, map[string]any{"url": u}, worker.Timeout(worker.OpNavigate))
+		var we *worker.Error
+		switch {
+		case errors.As(err, &we) && (we.Code == "address_refused" || we.Code == "bad_url"):
+			sendNotice(v, noticeAddressRefused, 0, 0)
+		case err == nil:
+			m.notePage(s, res)
+		}
+	case liveMsgReload:
+		if res, err := call(worker.OpReload, map[string]any{}, worker.Timeout(worker.OpReload)); err == nil {
+			m.notePage(s, res)
+		}
+	}
+}
+
+// livePaste passes one part of the person's paste to the worker, which inserts it at once at the caret, and after
+// the last part tells the viewer how much went in. Parts come in order (WebSocket order); one out of order ends the
+// paste without a word, and characters past livePasteMax are dropped (and counted as not inserted).
+func (m *Manager) livePaste(v *viewer, msg viewerMsg, p *pasting,
+	call func(string, map[string]any, time.Duration) (json.RawMessage, error)) {
+	part, parts := msg.Part, msg.Parts
+	if part == 0 && parts == 0 {
+		part, parts = 1, 1
+	}
+	if parts < 1 || parts > livePasteMaxParts || part < 1 || part > parts || !utf8.ValidString(msg.Text) {
+		*p = pasting{}
+		return
+	}
+	if part == 1 {
+		*p = pasting{next: 1, parts: parts}
+	}
+	if p.next != part || p.parts != parts {
+		*p = pasting{}
+		return
+	}
+	p.next++
+	if !p.skip {
+		text := msg.Text
+		n := utf8.RuneCountInString(text)
+		if room := livePasteMax - p.runes; n > room {
+			text = string([]rune(text)[:room])
+		}
+		kept := utf8.RuneCountInString(text)
+		p.runes += kept
+		p.sent += n - kept // past the cap: sent, never inserted
+		if text != "" {
+			var r worker.Pasted
+			raw, err := call(worker.OpInputPaste, map[string]any{"text": text}, worker.Timeout(worker.OpInputPaste))
+			if err != nil || json.Unmarshal(raw, &r) != nil {
+				r = worker.Pasted{Focused: true, Sent: kept}
+			}
+			if part == 1 && !r.Focused {
+				p.skip = true
+				sendNotice(v, noticeNothingFocused, 0, 0)
+			}
+			p.sent += r.Sent
+			p.inserted += min(max(r.Inserted, 0), r.Sent)
+		}
+	}
+	if part < parts {
+		return
+	}
+	switch {
+	case p.skip || p.sent == 0:
+	case p.inserted < p.sent:
+		sendNotice(v, noticePastePartial, p.inserted, p.sent)
+	default:
+		sendNotice(v, noticePasteDone, p.inserted, p.sent)
+	}
+	*p = pasting{}
+}
+
+// liveNotice is a calm result line for the viewer (the contract's LiveNotice).
+type liveNotice struct {
+	T    string `json:"t"`
+	Code string `json:"code"`
+	N    int    `json:"n,omitempty"`
+	Of   int    `json:"of,omitempty"`
+}
+
+func sendNotice(v *viewer, code string, n, of int) {
+	b, _ := json.Marshal(liveNotice{T: liveMsgNotice, Code: code, N: n, Of: of})
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	_ = v.ws.Write(ctx, websocket.MessageText, b)
+}
+
+// relayTap tells the viewer of the session's live screen, watching or in control, where the agent clicked (x and y
+// of the frame, 0..1), for its ripple.
+func (m *Manager) relayTap(s *Session, x, y float64) {
+	m.mu.Lock()
+	var v *viewer
+	if l := s.Live; l != nil && !l.done() {
+		v = l.viewer
+	}
+	m.mu.Unlock()
+	if v == nil {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"t": liveMsgTap, "x": x, "y": y, "by": liveTapByAgent})
+	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+	defer cancel()
+	_ = v.ws.Write(ctx, websocket.MessageText, b)
 }
 
 // attached reports whether v is still the viewer of s's open live session (a Done that gave it back to watch).
