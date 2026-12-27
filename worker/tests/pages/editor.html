@@ -1,0 +1,56 @@
+<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Edytor</title></head><body>
+<h1>Odpowiedź w temacie</h1>
+<!-- A heavy forum editor (as on big forums): every key and every input costs the page tens of milliseconds. -->
+<label>Szybka odpowiedź <textarea id="slow" rows="6" cols="80"></textarea></label>
+<!-- A BBCode editor: a toolbar, the visible textarea, and the hidden one the form posts, which it fills from the
+     visible one on keyup (and by its toolbar), as old forum editors do: text that comes without a key event never
+     reaches the post. -->
+<form id="reply">
+  <div id="toolbar">
+    <button type="button" data-tag="b">B</button><button type="button" data-tag="i">I</button>
+    <button type="button" data-tag="quote">Cytat</button>
+  </div>
+  <label>Treść posta <textarea id="bb" rows="10" cols="80"></textarea></label>
+  <textarea id="post" name="post" hidden></textarea>
+  <button type="submit">Wyślij post</button>
+</form>
+<p id="sent" role="status">nie wysłano</p>
+<!-- An editor that refuses a paste (as some sites do): Camoufox then types the text key by key at a person's rate,
+     minutes for a long post. -->
+<label>Odpowiedź bez wklejania <textarea id="nopaste" rows="4" cols="80"></textarea></label>
+<!-- Fields that keep only part of a long text: a script that cuts the value, and a maxlength. -->
+<label>Krótki opis <textarea id="short" rows="2" cols="80"></textarea></label>
+<label>Tytuł <input id="title" maxlength="40"></label>
+<!-- A visual editor: contenteditable, slow handlers too. -->
+<div id="ce" contenteditable="true" role="textbox" aria-label="Edytor wizualny" aria-multiline="true"
+     style="min-height:4em;border:1px solid #888"></div>
+<script>
+const COST_MS = 25;
+const busy = () => { const end = performance.now() + COST_MS; while (performance.now() < end) {} };
+const slow = document.getElementById('slow');
+const bb = document.getElementById('bb');
+const post = document.getElementById('post');
+const ce = document.getElementById('ce');
+const short = document.getElementById('short');
+const nopaste = document.getElementById('nopaste');
+nopaste.addEventListener('paste', (e) => e.preventDefault());
+for (const el of [slow, bb, ce, nopaste]) {
+  for (const ev of ['keydown', 'keypress', 'beforeinput', 'input']) el.addEventListener(ev, busy);
+}
+const sync = () => { post.value = bb.value; };
+bb.addEventListener('keyup', sync);
+for (const b of document.querySelectorAll('#toolbar button')) {
+  b.addEventListener('click', () => {
+    const t = b.dataset.tag;
+    const s = bb.selectionStart, e = bb.selectionEnd;
+    bb.value = bb.value.slice(0, s) + `[${t}]` + bb.value.slice(s, e) + `[/${t}]` + bb.value.slice(e);
+    sync();
+  });
+}
+document.getElementById('reply').addEventListener('submit', (e) => {
+  e.preventDefault();
+  document.getElementById('sent').textContent = `wysłano ${[...post.value].length} znaków`;
+});
+short.addEventListener('input', () => { if (short.value.length > 150) short.value = short.value.slice(0, 150); });
+</script>
+</body></html>

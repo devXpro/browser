@@ -308,11 +308,24 @@ func Defaults() map[string]Handler {
 			return Reply{Stream: []byte("\xff\xd8\xff\xe0fake jpeg\xff\xd9"), Kind: KindScreenshot,
 				Result: map[string]any{"mime": "image/jpeg", "width": 1280, "height": 800}}
 		},
-		"page.click":  ok,
-		"page.hover":  ok,
-		"page.drag":   ok,
-		"page.type":   ok,
-		"page.fill":   ok,
+		"page.click": ok,
+		"page.hover": ok,
+		"page.drag":  ok,
+		"page.type": func(_ *Worker, r Req) Reply {
+			n := len([]rune(fmt.Sprint(r.Args["text"])))
+			return Reply{Result: map[string]any{"url": "https://example.com/", "title": "Example Domain",
+				"length": n, "expected": n, "complete": true}}
+		},
+		"page.fill": func(_ *Worker, r Req) Reply {
+			fields, _ := r.Args["fields"].([]any)
+			checks := []map[string]any{}
+			for _, f := range fields {
+				m, _ := f.(map[string]any)
+				n := len([]rune(fmt.Sprint(m["value"])))
+				checks = append(checks, map[string]any{"ref": m["ref"], "length": n, "expected": n, "complete": true})
+			}
+			return Reply{Result: map[string]any{"filled": len(fields), "fields": checks}}
+		},
 		"page.select": ok,
 		"page.press":  ok,
 		"page.scroll": ok,

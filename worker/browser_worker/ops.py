@@ -392,7 +392,8 @@ class Ops:
     async def page_type(self, req: Request) -> dict[str, Any]:
         text = _text(req.args, "text", limit=MAX_TYPE)
         submit = bool(_get(req.args, "submit", bool, False))
-        return await self._b.type(req.args.get("ref"), text, submit)
+        human = bool(_get(req.args, "human", bool, False))
+        return await self._b.type(req.args.get("ref"), text, submit, human)
 
     async def page_fill(self, req: Request) -> dict[str, Any]:
         fields = _get(req.args, "fields", list, required=True)

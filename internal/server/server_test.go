@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1203,6 +1204,103 @@ func TestWorkerRefusalsReadClearly(t *testing.T) {
 	if res.IsError || !strings.Contains(text(res), "keep: every site's local storage, [[page ") ||
 		!strings.Contains(text(res), "]]https://big.example[[") {
 		t.Fatalf("status: %s", all)
+	}
+}
+
+// browser_type and browser_fill answer how much each field holds after; a field that holds only part of its text is
+// an error that says how much went in, never a success, and an input a dialog cut short is never called done.
+func TestInputIsReadBack(t *testing.T) {
+	w := newWorld(t)
+	var typed, filled map[string]any
+	var human any
+	var mu sync.Mutex
+	w.handlers["page.type"] = func(_ *workertest.Worker, r workertest.Req) workertest.Reply {
+		mu.Lock()
+		defer mu.Unlock()
+		human = r.Args["human"]
+		return workertest.Reply{Result: typed}
+	}
+	w.handlers["page.fill"] = func(_ *workertest.Worker, _ workertest.Req) workertest.Reply {
+		mu.Lock()
+		defer mu.Unlock()
+		return workertest.Reply{Result: filled}
+	}
+	set := func(t, f map[string]any) {
+		mu.Lock()
+		typed, filled = t, f
+		mu.Unlock()
+	}
+	cs := w.client(alice)
+	if res, all := call(t, cs, "browser_start", nil); res.IsError {
+		t.Fatalf("start: %s", all)
+	}
+	page := map[string]any{"url": "https://4pda.example/forum", "title": "Forum"}
+	with := func(m map[string]any) map[string]any {
+		out := map[string]any{}
+		maps.Copy(out, page)
+		maps.Copy(out, m)
+		return out
+	}
+	long := strings.Repeat("я", 3000)
+
+	set(with(map[string]any{"length": 3000, "expected": 3000, "complete": true, "submitted": true}), nil)
+	res, all := call(t, cs, "browser_type", map[string]any{"ref": "e5", "text": long, "submit": true})
+	if res.IsError || !strings.Contains(text(res), "the field holds 3000 of 3000 (complete). Pressed Enter.") ||
+		!strings.Contains(all, `"complete":true`) || !strings.Contains(all, `"length":3000`) {
+		t.Fatalf("complete type: %s", all)
+	}
+	if mu.Lock(); human != false {
+		t.Fatalf("human by default: %v", human)
+	}
+	mu.Unlock()
+
+	set(with(map[string]any{"length": 150, "expected": 3000, "complete": false}), nil)
+	res, all = call(t, cs, "browser_type", map[string]any{"ref": "e5", "text": long, "submit": true})
+	if !res.IsError || !strings.Contains(all, `"input_incomplete"`) ||
+		!strings.Contains(text(res), "Inserted 150 of 3000 characters into e5") ||
+		!strings.Contains(text(res), "Enter was not pressed") {
+		t.Fatalf("partial type: %s", all)
+	}
+
+	set(with(map[string]any{"length": 88, "expected": 1000, "complete": false, "typed": 88, "stopped": "time"}), nil)
+	res, all = call(t, cs, "browser_type", map[string]any{"ref": "e5", "text": long[:1000], "human": true})
+	if !res.IsError || !strings.Contains(text(res), "Typed 88 of 1000 characters into e5 key by key") ||
+		!strings.Contains(text(res), "Without human") {
+		t.Fatalf("human type out of time: %s", all)
+	}
+	if mu.Lock(); human != true {
+		t.Fatalf("human: %v", human)
+	}
+	mu.Unlock()
+
+	set(with(map[string]any{"dialog": map[string]any{"type": "alert", "message": "hi"}}), nil)
+	res, all = call(t, cs, "browser_type", map[string]any{"ref": "e5", "text": "x"})
+	if !res.IsError || !strings.Contains(all, `"input_unchecked"`) {
+		t.Fatalf("type cut short by a dialog: %s", all)
+	}
+
+	ok := map[string]any{"ref": "e5", "length": 3000, "expected": 3000, "complete": true}
+	set(nil, map[string]any{"filled": 2, "fields": []any{ok}})
+	res, all = call(t, cs, "browser_fill", map[string]any{"fields": []map[string]string{
+		{"ref": "e5", "value": long}, {"ref": "e6", "value": "true"}}})
+	if res.IsError || !strings.Contains(text(res), "e5 holds 3000 of 3000") ||
+		!strings.Contains(all, `"fields":[{"complete":true,"expected":3000,"length":3000,"ref":"e5"}]`) {
+		t.Fatalf("complete fill: %s", all)
+	}
+
+	set(nil, map[string]any{"filled": 2, "fields": []any{ok,
+		map[string]any{"ref": "e7", "length": 55, "expected": 3000, "complete": false}}})
+	res, all = call(t, cs, "browser_fill", map[string]any{"fields": []map[string]string{
+		{"ref": "e5", "value": long}, {"ref": "e7", "value": long}}})
+	if !res.IsError || !strings.Contains(all, `"input_incomplete"`) ||
+		!strings.Contains(text(res), "inserted 55 of 3000 characters into e7") || strings.Contains(text(res), "e5") {
+		t.Fatalf("partial fill: %s", all)
+	}
+
+	set(nil, map[string]any{"filled": 1})
+	res, all = call(t, cs, "browser_fill", map[string]any{"fields": []map[string]string{{"ref": "e5", "value": "x"}}})
+	if !res.IsError || !strings.Contains(all, `"input_unchecked"`) {
+		t.Fatalf("fill cut short by a dialog: %s", all)
 	}
 }
 

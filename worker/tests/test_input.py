@@ -1,0 +1,153 @@
+"""browser_fill and browser_type on a heavy forum editor (pages/editor.html): a long text lands whole at once, the
+answer says how much the field holds after, and a field that keeps only part of it is never reported as filled."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+import pytest
+from conftest import ref_of, snapshot, wait_tree
+from fakemain import FakeMain
+from pageserver import PageServer
+
+pytestmark = pytest.mark.browser
+
+LINE = "[b]Привет всем[/b], это длинный пост: [quote]цитата из темы[/quote] и [i]курсив[/i], ещё немного текста."
+
+
+def post_text(n: int = 3000) -> str:
+    """A long forum post: Cyrillic, BBCode and line breaks, exactly n characters."""
+    s = ""
+    while len(s) < n:
+        s += LINE + "\n"
+    return s[:n]
+
+
+async def page_value(m: FakeMain, expr: str) -> Any:
+    """An expression read in the active tab (the page's own world, as vault's page functions run)."""
+    tabs = (await m.call("engine.tabs"))["tabs"]
+    bid = next(t["browserId"] for t in tabs if t["isActive"])
+    out = await m.call("engine.evaluate", {"browserId": bid, "function": f"() => {expr}"})
+    return json.loads(out["resultJson"])
+
+
+async def open_editor(m: FakeMain, pages: PageServer) -> str:
+    await m.call("page.navigate", {"url": pages.url("/p/editor.html")})
+    return await snapshot(m)
+
+
+async def timed(m: FakeMain, op: str, args: dict[str, Any]) -> tuple[dict[str, Any], float]:
+    started = time.monotonic()
+    out = await m.call(op, args)
+    return out, time.monotonic() - started
+
+
+async def test_fill_puts_a_long_post_into_the_bbcode_editor_at_once(main: FakeMain, pages: PageServer) -> None:
+    """The live case (4pda, 27.12): 3000 characters into a forum editor that keeps its own copy of the text. The whole
+    post lands in under a second, the editor's hidden field (what the form posts) holds it too, and the answer says
+    so per field."""
+    tree = await open_editor(main, pages)
+    text = post_text()
+    ref = ref_of(tree, "textbox", "Treść posta")
+    out, took = await timed(main, "page.fill", {"fields": [{"ref": ref, "value": text}]})
+    shown = await page_value(main, "[...document.getElementById('bb').value].length")
+    posted = await page_value(main, "document.getElementById('post').value")
+    print(f"\n[input] fill 3000 into the BBCode editor: {took * 1000:.0f} ms, field {shown}, posted {len(posted)}")
+    assert shown == 3000 and posted == text
+    assert out["fields"] == [{"ref": ref, "length": 3000, "expected": 3000, "complete": True}]
+    assert took < 1.0
+    await main.call("page.click", {"ref": ref_of(tree, "button", "Wyślij post")})
+    await wait_tree(main, "wysłano 3000 znaków")
+
+
+async def test_type_is_one_insert_by_default(main: FakeMain, pages: PageServer) -> None:
+    """browser_type of 3000 characters into the slow textarea (every key costs the page ~75 ms: key by key that is
+    minutes) and of the live case's 290: each lands whole in under a second, and the answer carries the length."""
+    tree = await open_editor(main, pages)
+    ref = ref_of(tree, "textbox", "Szybka odpowiedź")
+    for n in (290, 3000):
+        text = post_text(n)
+        out, took = await timed(main, "page.type", {"ref": ref, "text": text})
+        got = await page_value(main, "document.getElementById('slow').value")
+        print(f"\n[input] type {n} into the slow textarea: {took * 1000:.0f} ms, field {len(got)}")
+        assert got == text
+        assert (out["length"], out["expected"], out["complete"]) == (n, n, True)
+        assert took < 1.0
+
+
+async def test_a_refused_paste_never_types_for_minutes(main: FakeMain, pages: PageServer) -> None:
+    """The 4pda case: an editor that refuses the paste. Camoufox then types the text key by key at a person's rate
+    (minutes for 3000 characters, so an op ran out of time with a part typed). Now that typing is stopped at once
+    and the text goes in whole through the fallback; no key lands after the answer."""
+    tree = await open_editor(main, pages)
+    ref = ref_of(tree, "textbox", "Odpowiedź bez wklejania")
+    text = post_text()
+    out, took = await timed(main, "page.fill", {"fields": [{"ref": ref, "value": text}]})
+    got = await page_value(main, "document.getElementById('nopaste').value")
+    print(f"\n[input] fill 3000 into a paste-refusing editor: {took * 1000:.0f} ms, field {len(got)}, {out}")
+    assert got == text
+    assert out["fields"] == [{"ref": ref, "length": 3000, "expected": 3000, "complete": True}]
+    assert took < 5.0
+    await asyncio.sleep(1.5)
+    assert await page_value(main, "document.getElementById('nopaste').value") == text, "keys came after the answer"
+
+
+async def test_partial_fields_are_reported_never_filled(main: FakeMain, pages: PageServer) -> None:
+    """A field that keeps only part of the text (a script cutting it at 150, a maxlength of 40) answers how much it
+    holds and complete false, for main to turn into an error; the other fields of the call are filled all the same.
+    The maxlength stands: the fallback never sets a value the field refuses."""
+    tree = await open_editor(main, pages)
+    short, title, slow = (ref_of(tree, "textbox", n) for n in ("Krótki opis", "Tytuł", "Szybka odpowiedź"))
+    text = post_text()
+    out = await main.call(
+        "page.fill",
+        {"fields": [{"ref": short, "value": text}, {"ref": title, "value": text[:100]}, {"ref": slow, "value": text}]},
+    )
+    print(f"\n[input] partial fields: {out['fields']}")
+    assert out["fields"] == [
+        {"ref": short, "length": 150, "expected": 3000, "complete": False},
+        {"ref": title, "length": 40, "expected": 100 - text[:100].count("\n"), "complete": False},
+        {"ref": slow, "length": 3000, "expected": 3000, "complete": True},
+    ]
+    assert await page_value(main, "document.getElementById('title').value.length") == 40
+
+
+async def test_contenteditable_gets_one_insert(main: FakeMain, pages: PageServer) -> None:
+    tree = await open_editor(main, pages)
+    ref = ref_of(tree, "textbox", "Edytor wizualny")
+    text = post_text()
+    out, took = await timed(main, "page.fill", {"fields": [{"ref": ref, "value": text}]})
+    got = await page_value(main, "document.getElementById('ce').innerText")
+    print(f"\n[input] fill 3000 into contenteditable: {took * 1000:.0f} ms, innerText {len(got)}, {out['fields']}")
+    assert got.replace(" ", " ").rstrip("\n") == text.rstrip("\n")
+    assert out["fields"][0]["complete"] is True and out["fields"][0]["expected"] == len(text.rstrip("\n"))
+    assert took < 1.0
+    # Again: the new text replaces the old one.
+    out = await main.call("page.type", {"ref": ref, "text": "Krótko."})
+    assert await page_value(main, "document.getElementById('ce').innerText.trim()") == "Krótko."
+    assert out["complete"] is True and out["length"] == 7
+
+
+async def test_human_typing_is_key_by_key_and_bounded(main: FakeMain, pages: PageServer) -> None:
+    """human: true types key by key (each key reaches the page's key handlers), and submits only a complete text. A
+    text that does not fit the action's time is typed as far as it fits: typed N of M, complete false, no Enter."""
+    tree = await open_editor(main, pages)
+    ref = ref_of(tree, "textbox", "Szybka odpowiedź")
+    await page_value(
+        main, "(window.keys = 0, document.getElementById('slow').addEventListener('keydown', () => window.keys++), 0)"
+    )
+    out = await main.call("page.type", {"ref": ref, "text": "Dzien dobry, forum!", "human": True})
+    assert (out["length"], out["expected"], out["complete"]) == (19, 19, True)
+    assert await page_value(main, "window.keys") >= 19
+    started = time.monotonic()
+    out = await main.call("page.type", {"ref": ref, "text": post_text(1000), "human": True, "submit": True})
+    took = time.monotonic() - started
+    got = await page_value(main, "document.getElementById('slow').value")
+    print(f"\n[input] human type of 1000 into the slow textarea: {took:.1f} s, {out}")
+    assert out["complete"] is False and out["stopped"] == "time" and out["expected"] == 1000
+    assert 0 < out["typed"] < 1000 and out["length"] == len(got) == out["typed"]
+    assert not out.get("submitted")
+    assert took < 25

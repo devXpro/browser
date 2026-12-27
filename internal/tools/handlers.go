@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -78,7 +79,8 @@ type dragIn struct {
 type typeIn struct {
 	Ref    string `json:"ref,omitempty" jsonschema:"the field's ref"`
 	Text   string `json:"text,omitempty" jsonschema:"the text to type; never a password"`
-	Submit *bool  `json:"submit,omitempty" jsonschema:"press Enter after typing"`
+	Submit *bool  `json:"submit,omitempty" jsonschema:"press Enter after typing, only once the field holds the whole text"`
+	Human  *bool  `json:"human,omitempty" jsonschema:"type key by key at a person's pace instead of inserting the text at once; slow (about 4 characters a second), so a long text may not fit in one call"`
 }
 
 type fillField struct {
@@ -814,6 +816,24 @@ func (s *Service) drag(ctx context.Context, c session.Caller, a *answer, in drag
 	return nil
 }
 
+// inputCheck is how much of a text a field holds after browser_type or browser_fill, as the worker read it back:
+// characters in the field, characters meant for it, and whether it holds all of them.
+type inputCheck struct {
+	Ref      string `json:"ref,omitempty"`
+	Length   *int   `json:"length"`
+	Expected int    `json:"expected"`
+	Complete bool   `json:"complete"`
+}
+
+func (c inputCheck) data() map[string]any {
+	return map[string]any{"length": *c.Length, "expected": c.Expected, "complete": c.Complete}
+}
+
+// errUnchecked is an input the worker could not read back: a dialog the page opened cut it short.
+var errUnchecked = refuse("input_unchecked", "The page opened a dialog while the text went in, so the field was not "+
+	"checked. Answer the dialog (browser_status shows it), then look at the field with browser_snapshot before you "+
+	"submit anything.")
+
 func (s *Service) typeText(ctx context.Context, c session.Caller, a *answer, in typeIn) error {
 	if err := checkRef("ref", in.Ref); err != nil {
 		return err
@@ -822,15 +842,44 @@ func (s *Service) typeText(ctx context.Context, c session.Caller, a *answer, in 
 		return err
 	}
 	submit := in.Submit != nil && *in.Submit
-	raw, err := s.Sessions.Call(ctx, c.P, worker.OpType, map[string]any{"ref": in.Ref, "text": in.Text, "submit": submit})
+	human := in.Human != nil && *in.Human
+	raw, err := s.Sessions.Call(ctx, c.P, worker.OpType,
+		map[string]any{"ref": in.Ref, "text": in.Text, "submit": submit, "human": human})
 	if err != nil {
 		return err
 	}
-	done := fmt.Sprintf("Typed %d characters into %s.", len([]rune(in.Text)), in.Ref)
-	if submit {
+	var r struct {
+		inputCheck
+		Typed     int    `json:"typed"`
+		Stopped   string `json:"stopped"`
+		Submitted bool   `json:"submitted"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Length == nil {
+		return errUnchecked
+	}
+	if !r.Complete {
+		text := fmt.Sprintf("Inserted %d of %d characters into %s: the field does not hold the whole text", *r.Length,
+			r.Expected, in.Ref)
+		if r.Stopped == "time" {
+			text = fmt.Sprintf("Typed %d of %d characters into %s key by key before the call's time ran out; the field "+
+				"holds %d characters", r.Typed, r.Expected, in.Ref, *r.Length)
+		}
+		if submit {
+			text += ", so Enter was not pressed"
+		}
+		text += ". Look at the field with browser_snapshot. Do not submit the form with a partial text."
+		if r.Stopped == "time" {
+			text += " Without human, browser_type inserts the whole text at once."
+		}
+		return refuse("input_incomplete", text)
+	}
+	done := fmt.Sprintf("Typed %d characters into %s; the field holds %d of %d (complete).", r.Expected, in.Ref,
+		*r.Length, r.Expected)
+	if r.Submitted {
 		done += " Pressed Enter."
 	}
 	s.pageAnswer(a, raw, done)
+	maps.Copy(a.data, r.data())
 	return nil
 }
 
@@ -848,14 +897,46 @@ func (s *Service) fill(ctx context.Context, c session.Caller, a *answer, in fill
 		}
 		fields = append(fields, map[string]string{"ref": f.Ref, "value": f.Value})
 	}
-	_, err := s.Sessions.Call(ctx, c.P, worker.OpFill, map[string]any{"fields": fields})
+	raw, err := s.Sessions.Call(ctx, c.P, worker.OpFill, map[string]any{"fields": fields})
 	for _, f := range fields {
 		clear(f)
 	}
 	if err != nil {
 		return err
 	}
+	var r struct {
+		Fields *[]inputCheck `json:"fields"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Fields == nil {
+		return errUnchecked
+	}
+	var short []string
+	checks := make([]map[string]any, 0, len(*r.Fields))
+	for _, f := range *r.Fields {
+		if f.Length == nil || !refPattern.MatchString(f.Ref) {
+			return errUnchecked
+		}
+		if !f.Complete {
+			short = append(short, fmt.Sprintf("inserted %d of %d characters into %s", *f.Length, f.Expected, f.Ref))
+		}
+		m := f.data()
+		m["ref"] = f.Ref
+		checks = append(checks, m)
+	}
+	if len(short) > 0 {
+		return refuse("input_incomplete", "Not filled: "+strings.Join(short, "; ")+". Those fields do not hold the "+
+			"whole value (the page cut it or put back its own text). The other fields were filled. Look at the fields "+
+			"with browser_snapshot. Do not submit the form with a partial value.")
+	}
 	a.say("Filled %d fields.", len(in.Fields))
+	if len(checks) > 0 {
+		var held []string
+		for _, f := range *r.Fields {
+			held = append(held, fmt.Sprintf("%s holds %d of %d", f.Ref, *f.Length, f.Expected))
+		}
+		a.say(" Text fields, read back (complete): %s characters.", strings.Join(held, ", "))
+	}
+	a.data["fields"] = checks
 	return nil
 }
 

@@ -59,6 +59,90 @@ FILL_WINDOW_S = 90.0
 # may be in them that the worker masks only once main handed it over (engine.protect); fill_end sends them.
 HELD_IN_FILL = frozenset({"restarted", "download_started", "download_done"})
 SETTLE_S = 3.0
+# After text went into fields, the page's editors get this long to take it (or to put back their own copy of the text)
+# before the fields are read back.
+INPUT_SETTLE_S = 0.3
+# Camoufox's trusted insert is a person's paste (Control+V, about 0.3 s). When the page refuses the paste, Camoufox
+# types the text key by key at a person's rate instead (about 0.24 s a key: minutes for a long text, the 4pda case).
+# A paste not done after this long is that typing: it is stopped and the text goes in through the fallback.
+PASTE_WAIT_S = 2.0
+# browser_type with human: typing key by key stops this long after the op began, within the op's 30 s.
+HUMAN_TYPE_BUDGET_S = 20.0
+# The element a fill or type acts on (a label stands for its control, as Playwright retargets): its kind.
+_TARGET_JS = r"""(e) => {
+  if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e instanceof HTMLSelectElement ||
+      e.isContentEditable) return e;
+  const l = e instanceof HTMLLabelElement ? e : e.closest('label');
+  return (l && l.control) || e;
+}"""
+_INPUT_KIND_JS = (
+    """(e) => {
+  const t = ("""
+    + _TARGET_JS
+    + """)(e);
+  const role = e.getAttribute('role') || '';
+  if (t instanceof HTMLSelectElement) return 'select';
+  if ((t instanceof HTMLInputElement && ['checkbox', 'radio'].includes(t.type)) || role === 'checkbox' ||
+      role === 'switch') return 'check';
+  if (t instanceof HTMLInputElement &&
+      ['date', 'time', 'datetime-local', 'month', 'week', 'color', 'range'].includes(t.type)) return 'set';
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return 'text';
+  return t.isContentEditable ? 'rich' : 'other';
+}"""
+)
+# Reads a text field back against the value meant for it: {length, expected, complete}, lengths in characters (code
+# points). A field's value as the browser keeps it (line breaks as \n; an input holds none); a contenteditable's
+# rendered text, its non-breaking spaces and trailing line breaks aside, whose layout may differ in white space only.
+_READ_BACK_JS = (
+    """(e, want) => {
+  const t = ("""
+    + _TARGET_JS
+    + r""")(e);
+  const cp = (s) => [...s].length;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) {
+    let w = want.replace(/\r\n?/g, '\n');
+    if (t instanceof HTMLInputElement) w = w.replace(/\n/g, '');
+    const v = t.value;
+    return { length: cp(v), expected: cp(w), complete: v === w || v.trim() === w.trim() };
+  }
+  const norm = (s) => s.replace(/\r\n?/g, '\n').replace(/ /g, ' ').replace(/\n+$/, '');
+  const flat = (s) => s.replace(/\s+/g, '');
+  const v = norm(t.innerText || '');
+  const w = norm(want);
+  return { length: cp(v), expected: cp(w), complete: v === w || (w.trim() ? flat(v).includes(flat(w)) : !v.trim()) };
+}"""
+)
+# The fallback, in the isolated world (nothing of it is the page's to see): a field's value through the native
+# setter, then input and change events; a contenteditable's text as one insert into its whole selection. A value
+# longer than the field's maxlength is left alone: the site's own limit stands.
+_SET_TEXT_JS = (
+    """(e, v) => {
+  const t = ("""
+    + _TARGET_JS
+    + """)(e);
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) {
+    if (t.maxLength >= 0 && v.length > t.maxLength) return false;
+    const proto = t instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(t, v);
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+    t.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  if (!t.isContentEditable) return false;
+  const doc = t.ownerDocument;
+  t.focus();
+  const r = doc.createRange();
+  r.selectNodeContents(t);
+  const sel = doc.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+  if (!doc.execCommand('insertText', false, v)) {
+    t.textContent = v;
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  return true;
+}"""
+)
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ ()\-]+")
 # Inputs whose values are never shown: passwords, payment card data and one-time codes (by autocomplete, or by a
 # name, id, label or placeholder that clearly means a card number, a CVV/CVC or an SMS/OTP code).
@@ -1307,43 +1391,133 @@ class BrowserSession:
 
         return await self.act(page, run)
 
-    async def type(self, ref: Any, text: str, submit: bool) -> dict[str, Any]:
+    async def _put_text(self, page: Page, loc: Locator, kind: str, value: str) -> None:
+        """Puts value into a text field at once, in place of what it holds: the field focused and its content
+        selected, then one trusted insert, which Camoufox makes a person's paste (the site sees the keys, the paste
+        and its input events). A paste the page refuses turns into typing at a person's rate (PASTE_WAIT_S): taking
+        the focus away stops it. What the field holds then is the read-back's to judge, and its fallback's to mend
+        (_check_texts); so is a field that cannot be focused and selected."""
+        if kind == "set":  # date, time, colour, range: Playwright sets these values itself
+            await loc.fill(value, timeout=10000)
+            return
+        try:
+            await loc.select_text(timeout=5000)
+        except self.engine.error_types:
+            return
+        if not value:
+            await page.keyboard.press("Delete")
+            return
+        insert = asyncio.ensure_future(page.keyboard.insert_text(value))
+        done, _ = await asyncio.wait({insert}, timeout=PASTE_WAIT_S)
+        if insert not in done:
+            # Camoufox checks before every key that the field still has the focus, and stops when it has not.
+            with contextlib.suppress(*self.engine.error_types):
+                await loc.evaluate("(e) => { const a = e.ownerDocument.activeElement; if (a) a.blur(); }", timeout=5000)
+            await asyncio.wait({insert}, timeout=5)
+        if insert.done():
+            with contextlib.suppress(*self.engine.error_types):
+                insert.result()  # "the page refused the paste and the keys": the read-back tells
+        else:
+            insert.cancel()
+
+    async def _read_back(self, loc: Locator, value: str) -> dict[str, Any]:
+        try:
+            got = await loc.evaluate(_READ_BACK_JS, value, timeout=5000)
+        except self.engine.error_types as exc:
+            msg = "the field went away after the text went in; take a new snapshot"
+            raise OpError(ErrorCode.STALE_REF, msg) from exc
+        if not isinstance(got, dict) or not all(isinstance(got.get(k), int) for k in ("length", "expected")):
+            raise OpError(ErrorCode.INTERNAL, "the field could not be read back")
+        return {"length": got["length"], "expected": got["expected"], "complete": got.get("complete") is True}
+
+    async def _check_texts(self, texts: list[tuple[Locator, str]], fallback: bool) -> list[dict[str, Any]]:
+        """Reads the fields back once the page had a moment with them; with fallback, a field that does not hold its
+        value gets it once more through the isolated world (_SET_TEXT_JS) and is read again."""
+        await asyncio.sleep(INPUT_SETTLE_S)
+        got = [await self._read_back(loc, v) for loc, v in texts]
+        redo = [i for i, g in enumerate(got) if not g["complete"]] if fallback else []
+        for i in redo:
+            loc, v = texts[i]
+            with contextlib.suppress(*self.engine.error_types):
+                await loc.evaluate(_SET_TEXT_JS, v, timeout=5000)
+        if redo:
+            await asyncio.sleep(INPUT_SETTLE_S)
+            for i in redo:
+                got[i] = await self._read_back(*texts[i])
+        return got
+
+    async def _text_kind(self, loc: Locator, ref: Any) -> str:
+        kind = str(await loc.evaluate(_INPUT_KIND_JS, timeout=5000))
+        if kind not in ("text", "rich", "set"):
+            raise OpError(ErrorCode.BAD_REQUEST, f"{ref} is not a text field")
+        return kind
+
+    async def type(self, ref: Any, text: str, submit: bool, human: bool = False) -> dict[str, Any]:
+        """Puts text into the field ref at once (human: key by key, within HUMAN_TYPE_BUDGET_S), reads it back, and
+        presses Enter with submit only when the field holds all of it. The answer carries length, expected and
+        complete (with human also typed, and stopped "time" when the budget ran out); none of them when a dialog
+        cut the action short."""
         page = self.page()
         loc = await self._resolve(ref)
+        checked: dict[str, Any] = {}
 
         async def run() -> None:
+            started = time.monotonic()
             await self.pacing.pause()
             await self._human_move(page, loc)
-            await loc.fill("", timeout=15000)
-            await self.pacing.type_into(loc, page.keyboard, text)
-            if submit:
+            if human:
+                await loc.fill("", timeout=10000)
+                deadline = started + HUMAN_TYPE_BUDGET_S
+                typed = await self.pacing.type_into(loc, page.keyboard, text, deadline)
+                check = (await self._check_texts([(loc, text)], fallback=False))[0]
+                check["typed"] = typed
+                if typed < len(text):
+                    check["complete"], check["stopped"] = False, "time"
+            else:
+                await self._put_text(page, loc, await self._text_kind(loc, ref), text)
+                check = (await self._check_texts([(loc, text)], fallback=True))[0]
+            checked.update(check)
+            if submit and check["complete"]:
                 await self.pacing.pause(0.1, 0.4)
+                checked["submitted"] = True
                 await loc.press("Enter", timeout=10000)
 
-        return await self.act(page, run)
+        out = await self.act(page, run)
+        return {**out, **checked}
 
     async def fill(self, fields: list[dict[str, Any]]) -> dict[str, Any]:
+        """Fills each field: a checkbox checked, a select's option chosen, a text field's value put in at once
+        (_put_text). Then the text fields are read back: fields answers {ref, length, expected, complete} for each
+        (absent when a dialog cut the action short)."""
         page = self.page()
-        locs = [(await self._resolve(f.get("ref")), f.get("value")) for f in fields]
+        locs = [(f.get("ref"), await self._resolve(f.get("ref")), str(f.get("value"))) for f in fields]
+        checked: list[dict[str, Any]] = []
+        done = False
 
         async def run() -> None:
-            for loc, value in locs:
+            nonlocal done
+            texts: list[tuple[Any, Locator, str]] = []
+            for ref, loc, value in locs:
                 await self.pacing.pause(0.1, 0.4)
-                kind = await loc.evaluate(
-                    "e => e instanceof HTMLSelectElement ? 'select' : (e instanceof HTMLInputElement && "
-                    "['checkbox','radio'].includes(e.type)) ? 'check' : ((e.getAttribute('role') || '') === "
-                    "'checkbox' || (e.getAttribute('role') || '') === 'switch') ? 'check' : 'text'"
-                )
+                kind = str(await loc.evaluate(_INPUT_KIND_JS, timeout=5000))
                 if kind == "check":
-                    on = str(value).strip().lower() in {"true", "1", "on", "yes", "checked"}
+                    on = value.strip().lower() in {"true", "1", "on", "yes", "checked"}
                     await loc.set_checked(on, timeout=10000)
                 elif kind == "select":
-                    await loc.select_option(str(value), timeout=10000)
+                    await loc.select_option(value, timeout=10000)
+                elif kind == "other":
+                    raise OpError(ErrorCode.BAD_REQUEST, f"{ref} is not a field")
                 else:
-                    await loc.fill(str(value), timeout=10000)
+                    await self._put_text(page, loc, kind, value)
+                    texts.append((ref, loc, value))
+            got = await self._check_texts([(loc, v) for _, loc, v in texts], fallback=True)
+            checked.extend({"ref": ref, **g} for (ref, _, _), g in zip(texts, got, strict=True))
+            done = True
 
         out = await self.act(page, run)
         out["filled"] = len(locs)
+        if done:
+            out["fields"] = checked
         return out
 
     async def select(self, ref: Any, values: list[str]) -> dict[str, Any]:
