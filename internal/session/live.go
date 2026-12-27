@@ -115,10 +115,12 @@ func (l *Live) screen() bool { return l.Kind == KindPerson || l.Kind == KindWatc
 // viewer is the hub's connection for the person's viewer.
 type viewer struct {
 	ws     *websocket.Conn
-	frames chan []byte   // a one-frame slot, latest wins (offerLatest)
-	meta   chan struct{} // a page change to tell the viewer (metaLoop)
-	focus  chan []byte   // the latest focus report to tell the viewer, one slot (writeFocus)
-	w, h   int           // the frame's size the worker answered
+	frames chan []byte    // a one-frame slot, latest wins (offerLatest)
+	meta   chan struct{}  // a page change to tell the viewer (metaLoop)
+	focus  chan []byte    // the latest focus report to tell the viewer, one slot (writeSlot)
+	taps   chan []byte    // the latest tap of the agent to tell the viewer, one slot (writeSlot)
+	nav    chan viewerMsg // the person's navigate or reload waiting for runNavigations, one slot
+	w, h   int            // the frame's size the worker answered
 	closed chan struct{}
 	once   sync.Once
 
@@ -580,7 +582,7 @@ func (m *Manager) ServeLive(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(viewerText)
 	v := &viewer{ws: ws, frames: make(chan []byte, 1), meta: make(chan struct{}, 1), focus: make(chan []byte, 1),
-		closed: make(chan struct{})}
+		taps: make(chan []byte, 1), nav: make(chan viewerMsg, 1), closed: make(chan struct{})}
 	m.mu.Lock()
 	l := s.Live
 	if l == nil || l.Session != id || l.done() {
@@ -617,7 +619,9 @@ func (m *Manager) ServeLive(w http.ResponseWriter, r *http.Request) {
 	m.restartNotice(s, v)
 	m.spawn(func() { m.writeFrames(v) }) // after the meta: the viewer sizes its frame before the first one
 	m.spawn(func() { m.metaLoop(s, v) })
-	m.spawn(func() { m.writeFocus(v) })
+	m.spawn(func() { m.writeSlot(v, v.focus) })
+	m.spawn(func() { m.writeSlot(v, v.taps) })
+	m.spawn(func() { m.runNavigations(r.Context(), s, v, conn) })
 	m.readViewer(r.Context(), s, v, conn)
 	m.mu.Lock()
 	still := s.Live != nil && s.Live.viewer == v
@@ -728,12 +732,13 @@ func (m *Manager) relayFocus(s *Session, f worker.Focus) {
 	}
 }
 
-func (m *Manager) writeFocus(v *viewer) {
+// writeSlot writes the text messages of one of v's one-slot channels (focus, taps) as they come, until v closes.
+func (m *Manager) writeSlot(v *viewer, ch chan []byte) {
 	for {
 		select {
 		case <-v.closed:
 			return
-		case b := <-v.focus:
+		case b := <-ch:
 			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 			_ = v.ws.Write(ctx, websocket.MessageText, b)
 			cancel()
@@ -783,7 +788,7 @@ func (m *Manager) onFrame(s *Session, jpeg []byte) {
 
 // offerLatest puts f in the one-frame slot ch, replacing a frame the writer has not taken yet: a slow viewer gets
 // the latest screen, never an older one in its place (SR3 I1; the worker sends a still screen only once).
-func offerLatest(ch chan []byte, f []byte) {
+func offerLatest[T any](ch chan T, f T) {
 	for {
 		select {
 		case ch <- f:
@@ -814,6 +819,8 @@ const (
 	noticeNothingFocused = "nothing_focused"
 	noticePastePartial   = "paste_partial"
 	noticePasteDone      = "paste_done"
+	// noticeNavigateFailed: a navigate the page did not load (no refusal); viewers that do not know it ignore it.
+	noticeNavigateFailed = "navigate_failed"
 
 	// livePasteMax is the most characters of one paste that go in, over all its parts.
 	livePasteMax = 20000
@@ -848,6 +855,8 @@ type pasting struct {
 	runes    int  // characters passed to the worker, within livePasteMax
 	sent     int  // characters the person pasted, as a field keeps them
 	inserted int  // characters the fields gained
+	dead     bool // a broken paste was told: its later parts (of parts, after last) are ignored
+	last     int
 }
 
 // readViewer turns the viewer's messages into the worker's input ops, in order. Text the person types (a code, a
@@ -906,63 +915,108 @@ func (m *Manager) readViewer(ctx context.Context, s *Session, v *viewer, conn *w
 	}
 }
 
-// liveAction runs the person's paste, navigate or reload of the live view (LIVE-SPEC), in order with their other
-// input and behind a Vault fill as it is; a paste's text, like typed text, is never logged.
+// liveAction runs the person's paste (in order with their other input, behind a Vault fill as it is; its text, like
+// typed text, is never logged), and hands a navigate or reload to runNavigations, off the read loop.
 func (m *Manager) liveAction(ctx context.Context, s *Session, v *viewer, conn *worker.Conn, msg viewerMsg, p *pasting) {
-	call := func(op string, args map[string]any, timeout time.Duration) (json.RawMessage, error) {
-		cctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		if err := s.gate.acquire(cctx, false); err != nil {
-			return nil, err
-		}
-		defer s.gate.release(false)
-		return conn.Call(cctx, op, args, timeout)
+	if msg.T != liveMsgPaste {
+		offerLatest(v.nav, msg) // a newer one replaces one not started yet
+		return
 	}
-	switch msg.T {
-	case liveMsgPaste:
-		m.livePaste(v, msg, p, call)
-	case liveMsgNavigate:
+	m.livePaste(v, msg, p, func(op string, args map[string]any, timeout time.Duration) (json.RawMessage, error) {
+		return gatedCall(ctx, s, conn, op, args, timeout)
+	})
+}
+
+// gatedCall is one of the person's page actions at the worker: behind a Vault fill (the session's gate), within
+// timeout.
+func gatedCall(ctx context.Context, s *Session, conn *worker.Conn, op string, args map[string]any,
+	timeout time.Duration) (json.RawMessage, error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := s.gate.acquire(cctx, false); err != nil {
+		return nil, err
+	}
+	defer s.gate.release(false)
+	return conn.Call(cctx, op, args, timeout)
+}
+
+// runNavigations runs the person's navigate and reload of viewer v one at a time, while v is attached: a page that
+// hangs holds neither their other input nor the agent's taps, and the newest one waiting replaces the others. A
+// refusal answers address_refused, any other failure of a navigate navigate_failed.
+func (m *Manager) runNavigations(ctx context.Context, s *Session, v *viewer, conn *worker.Conn) {
+	for {
+		var msg viewerMsg
+		select {
+		case <-v.closed:
+			return
+		case <-ctx.Done():
+			return
+		case msg = <-v.nav:
+		}
+		if msg.T == liveMsgReload {
+			if res, err := gatedCall(ctx, s, conn, worker.OpReload, map[string]any{}, worker.Timeout(worker.OpReload)); err == nil {
+				m.notePage(s, res)
+			}
+			continue
+		}
 		u, ok := "", false
 		if m.cfg.Address != nil {
 			u, ok = m.cfg.Address(msg.URL)
 		}
 		if !ok {
 			sendNotice(v, noticeAddressRefused, 0, 0)
-			return
+			continue
 		}
-		res, err := call(worker.OpNavigate, map[string]any{"url": u}, worker.Timeout(worker.OpNavigate))
+		res, err := gatedCall(ctx, s, conn, worker.OpNavigate, map[string]any{"url": u}, worker.Timeout(worker.OpNavigate))
 		var we *worker.Error
 		switch {
-		case errors.As(err, &we) && (we.Code == "address_refused" || we.Code == "bad_url"):
-			sendNotice(v, noticeAddressRefused, 0, 0)
 		case err == nil:
 			m.notePage(s, res)
-		}
-	case liveMsgReload:
-		if res, err := call(worker.OpReload, map[string]any{}, worker.Timeout(worker.OpReload)); err == nil {
-			m.notePage(s, res)
+		case errors.As(err, &we) && (we.Code == "address_refused" || we.Code == "bad_url"):
+			sendNotice(v, noticeAddressRefused, 0, 0)
+		case ctx.Err() == nil:
+			sendNotice(v, noticeNavigateFailed, 0, 0)
 		}
 	}
 }
 
 // livePaste passes one part of the person's paste to the worker, which inserts it at once at the caret, and after
-// the last part tells the viewer how much went in. Parts come in order (WebSocket order); one out of order ends the
-// paste without a word, and characters past livePasteMax are dropped (and counted as not inserted).
+// the last part tells the viewer how much went in. Parts come in order (WebSocket order); characters past
+// livePasteMax are dropped (and counted as not inserted). A part may still go missing (the hub drops input past its
+// rate): a break in the sequence ends the paste with paste_partial, the counts so far, never in silence; the rest of
+// that paste is then ignored.
 func (m *Manager) livePaste(v *viewer, msg viewerMsg, p *pasting,
 	call func(string, map[string]any, time.Duration) (json.RawMessage, error)) {
 	part, parts := msg.Part, msg.Parts
 	if part == 0 && parts == 0 {
 		part, parts = 1, 1
 	}
-	if parts < 1 || parts > livePasteMaxParts || part < 1 || part > parts || !utf8.ValidString(msg.Text) {
-		*p = pasting{}
-		return
-	}
-	if part == 1 {
+	valid := parts >= 1 && parts <= livePasteMaxParts && part >= 1 && part <= parts && utf8.ValidString(msg.Text)
+	if valid && part == 1 {
+		if p.next > 0 && !p.skip && p.sent > 0 {
+			sendNotice(v, noticePastePartial, p.inserted, p.sent) // the paste before lost its last parts
+		}
 		*p = pasting{next: 1, parts: parts}
 	}
-	if p.next != part || p.parts != parts {
-		*p = pasting{}
+	if !valid || p.next != part || p.parts != parts {
+		if !valid && p.next == 0 {
+			return // a bad message with no paste under way
+		}
+		if valid && p.dead && parts == p.parts && part > p.last {
+			p.last = part // a later part of the paste already told as broken
+			return
+		}
+		lost := 0
+		if valid {
+			lost = utf8.RuneCountInString(msg.Text)
+		}
+		switch {
+		case p.next > 0 && !p.skip:
+			sendNotice(v, noticePastePartial, p.inserted, p.sent+lost)
+		case p.next == 0 && valid:
+			sendNotice(v, noticePastePartial, 0, lost) // its first part never came
+		}
+		*p = pasting{dead: true, parts: parts, last: part}
 		return
 	}
 	p.next++
@@ -1019,6 +1073,7 @@ func sendNotice(v *viewer, code string, n, of int) {
 
 // relayTap tells the viewer of the session's live screen, watching or in control, where the agent clicked (x and y
 // of the frame, 0..1), for its ripple.
+// It never blocks the worker's read loop: the tap waits in a one-slot channel for writeSlot, a newer one replacing it.
 func (m *Manager) relayTap(s *Session, x, y float64) {
 	m.mu.Lock()
 	var v *viewer
@@ -1030,9 +1085,7 @@ func (m *Manager) relayTap(s *Session, x, y float64) {
 		return
 	}
 	b, _ := json.Marshal(map[string]any{"t": liveMsgTap, "x": x, "y": y, "by": liveTapByAgent})
-	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-	defer cancel()
-	_ = v.ws.Write(ctx, websocket.MessageText, b)
+	offerLatest(v.taps, b)
 }
 
 // attached reports whether v is still the viewer of s's open live session (a Done that gave it back to watch).

@@ -67,6 +67,11 @@ INPUT_SETTLE_S = 0.3
 # types the text key by key at a person's rate instead (about 0.24 s a key: minutes for a long text, the 4pda case).
 # A paste not done after this long is that typing: it is stopped and the text goes in through the fallback.
 PASTE_WAIT_S = 2.0
+# How an insert ended (BrowserSession._insert_text).
+INSERT_DONE = "done"
+INSERT_STOPPED = "stopped"
+INSERT_FAILED = "failed"
+INSERT_RUNNING = "running"
 # browser_type with human: typing key by key stops this long after the op began, within the op's 30 s.
 HUMAN_TYPE_BUDGET_S = 20.0
 # The element a fill or type acts on (a label stands for its control, as Playwright retargets): its kind.
@@ -1510,26 +1515,31 @@ class BrowserSession:
         if not value:
             await page.keyboard.press("Delete")
             return True
-        return await self._insert_text(page, loc, value)
+        return await self._insert_text(page, loc, value) != INSERT_RUNNING
 
-    async def _insert_text(self, page: Page, field: Locator | ElementHandle, value: str) -> bool:
+    async def _insert_text(self, page: Page, field: Locator | ElementHandle, value: str) -> str:
         """One trusted insert of value at the focused field's caret (replacing its selection): Camoufox's person's
         paste, bounded by PASTE_WAIT_S. A paste the page refused has turned into typing at a person's rate by then:
-        taking the focus from field stops it. False when that typing still runs after the stop: then nothing more may
-        touch the field. The caller reads the field back."""
+        taking the focus from field stops it. Answers INSERT_DONE, INSERT_STOPPED (that typing was stopped: only a
+        first part went in), INSERT_FAILED (Camoufox gave up: the page refused the paste and the keys) or
+        INSERT_RUNNING (the typing still runs after the stop: nothing more may touch the field). The caller reads the
+        field back."""
         insert = asyncio.ensure_future(page.keyboard.insert_text(value))
         done, _ = await asyncio.wait({insert}, timeout=PASTE_WAIT_S)
-        if insert not in done:
+        stopped = insert not in done
+        if stopped:
             # Camoufox checks before every key that the field still has the focus, and stops when it has not.
             with contextlib.suppress(*self.engine.error_types, TimeoutError):
                 await asyncio.wait_for(field.evaluate(_BLUR_JS), 5)
             await asyncio.wait({insert}, timeout=5)
         if not insert.done():
             insert.cancel()  # only our wait: the typing may go on in the browser
-            return False
-        with contextlib.suppress(*self.engine.error_types):
-            insert.result()  # "the page refused the paste and the keys": the read-back tells
-        return True
+            return INSERT_RUNNING
+        try:
+            insert.result()
+        except self.engine.error_types:
+            return INSERT_STOPPED if stopped else INSERT_FAILED
+        return INSERT_STOPPED if stopped else INSERT_DONE
 
     async def paste(self, text: str) -> dict[str, Any]:
         """The person's paste in the live view: text inserted at once at the caret of the active tab's focused field
@@ -1547,12 +1557,14 @@ class BrowserSession:
         out["focused"] = True
         try:
             base = await self._field_length(field, keep=True)
-            settled = await self._insert_text(page, field, text)
+            how = await self._insert_text(page, field, text)
             await asyncio.sleep(INPUT_SETTLE_S)
             got = await self._field_length(field) - base
-            if settled and 0 <= got < len(text):
-                # A refused paste typed a first part before it was stopped: the rest goes in at the caret, then a
-                # trusted Shift tap for editors that take the text on key events.
+            # Only an interrupted insert gets the rest: a field that reformats what it got (a mask that drops
+            # spaces, an editor that makes emoji pictures, a trailing line break) answers what it holds, as it is.
+            if how in (INSERT_STOPPED, INSERT_FAILED) and 0 <= got < len(text):
+                # A refused paste typed a first part before it was stopped (or none): the rest goes in at the caret,
+                # then a trusted Shift tap for editors that take the text on key events.
                 done = False
                 with contextlib.suppress(*self.engine.error_types, TimeoutError):
                     done = await asyncio.wait_for(field.evaluate(_INSERT_AT_CARET_JS, text[got:]), 5) is True

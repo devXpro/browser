@@ -28,6 +28,7 @@
 <label>Kolor <input id="colour" type="color"></label>
 <label>Głośność <input id="range" type="range" min="0" max="100" step="5"></label>
 <label>Zwykłe pole <input id="plain"></label>
+<label>Telefon <input id="phone"></label>
 <label><input id="agree" type="checkbox"> Zgoda</label>
 <!-- A visual editor that adds its own line to what it holds. -->
 <div id="sig" contenteditable="true" role="textbox" aria-label="Edytor z dopiskiem"
@@ -66,6 +67,8 @@ zip.addEventListener('input', () => {
   const d = zip.value.replace(/\D/g, '').slice(0, 5);
   zip.value = d.length > 2 ? d.slice(0, 2) + '-' + d.slice(2) : d;
 });
+const phone = document.getElementById('phone');
+phone.addEventListener('input', () => { phone.value = phone.value.replace(/\s/g, ''); });
 const upper = document.getElementById('upper');
 upper.addEventListener('input', () => { upper.value = upper.value.toUpperCase(); });
 const sig = document.getElementById('sig');

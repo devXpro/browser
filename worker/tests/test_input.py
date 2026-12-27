@@ -343,3 +343,21 @@ async def test_agent_clicks_go_to_the_live_view_as_taps(main: FakeMain, pages: P
         assert abs(tap["x"] - box[0]) < 0.02 and abs(tap["y"] - box[1]) < 0.02
     finally:
         await main.call("live.stop")
+
+
+async def test_live_paste_into_a_field_that_reformats_is_not_repeated(main: FakeMain, pages: PageServer) -> None:
+    """A field that reformats a paste holds less than was sent: that is its form, not an interrupted insert. Nothing
+    more goes in (the tail is never inserted twice); the answer says what the field gained."""
+    tree = await open_editor(main, pages)
+    await main.call("page.click", {"ref": ref_of(tree, "textbox", "Telefon")})
+    out = await main.call("input.paste", {"text": "+48 600 100 200"})
+    got = await page_value(main, "document.getElementById('phone').value")
+    print(f"\n[input] live paste into a phone mask: {got!r}, {out}")
+    assert got == "+48600100200" and out == {"focused": True, "inserted": 12, "sent": 15}
+    # A contenteditable shows no trailing line break: the next paste follows it, once.
+    await main.call("page.click", {"ref": ref_of(tree, "textbox", "Edytor wizualny")})
+    await main.call("input.paste", {"text": "abc\n"})
+    await main.call("input.paste", {"text": "def"})
+    text = await page_value(main, "document.getElementById('ce').innerText")
+    print(f"\n[input] live paste of a trailing line break, then more: {text!r}")
+    assert text.rstrip("\n") == "abc\ndef"

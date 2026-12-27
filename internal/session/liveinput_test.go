@@ -181,10 +181,33 @@ func TestLivePasteInParts(t *testing.T) {
 		t.Fatalf("characters at the worker: %d, want 20000", n)
 	}
 
-	// A part out of order, or a bad pair, is dropped without a word; the next paste starts afresh.
+	// A part that went missing (the hub drops input past its rate) is never silent: the paste ends with
+	// paste_partial and the counts so far, and the rest of it is ignored until a new paste.
+	fp.set(true, 0)
+	v.send(t, `{"t":"paste","text":"первый","part":1,"parts":4}`)
+	v.send(t, `{"t":"paste","text":"третий","part":3,"parts":4}`)
+	if got := v.note(t); got != `{"t":"notice","code":"paste_partial","n":6,"of":12}` {
+		t.Fatalf("a missing middle part: %s", got)
+	}
+	v.send(t, `{"t":"paste","text":"четвёртый","part":4,"parts":4}`)
+	v.quiet(t)
+	// Its first part never came: nothing went in of what came.
+	v.send(t, `{"t":"paste","text":"второй","part":2,"parts":2}`)
+	if got := v.note(t); got != `{"t":"notice","code":"paste_partial","of":6}` {
+		t.Fatalf("a missing first part: %s", got)
+	}
+	// A paste whose last part never came is told when the next one begins.
+	v.send(t, `{"t":"paste","text":"раз","part":1,"parts":2}`)
+	v.send(t, `{"t":"paste","text":"новый","part":1,"parts":1}`)
+	if got := v.note(t); got != `{"t":"notice","code":"paste_partial","n":3,"of":3}` {
+		t.Fatalf("a missing last part: %s", got)
+	}
+	if got := v.note(t); got != `{"t":"notice","code":"paste_done","n":5,"of":5}` {
+		t.Fatalf("the next paste: %s", got)
+	}
+	// A bad pair with no paste under way is dropped without a word.
 	fp.set(true, 0)
 	for _, m := range []string{
-		`{"t":"paste","text":"второй","part":2,"parts":2}`,
 		`{"t":"paste","text":"x","part":3,"parts":2}`,
 		`{"t":"paste","text":"x","part":1,"parts":65}`,
 		`{"t":"paste","text":"x","part":0,"parts":2}`,
@@ -267,6 +290,45 @@ func TestLiveNavigateAndReload(t *testing.T) {
 	v.send(t, `{"t":"reload"}`)
 	waitFor(t, "the reload", func() bool { return reloads() == 1 })
 	v.quiet(t)
+
+	// A page that does not load answers navigate_failed. While a navigation hangs, the person's other input goes
+	// on, and the newest navigation waiting replaces the older ones.
+	release := make(chan struct{})
+	w.Handle("page.navigate", func(_ *workertest.Worker, r workertest.Req) workertest.Reply {
+		u, _ := r.Args["url"].(string)
+		mu.Lock()
+		urls = append(urls, u)
+		mu.Unlock()
+		if strings.Contains(u, "hangs.example") {
+			<-release
+		}
+		if strings.Contains(u, "broken.example") {
+			return workertest.Reply{Code: "navigation_failed", Msg: "NS_ERROR_UNKNOWN_HOST"}
+		}
+		return workertest.Reply{Result: map[string]any{"url": u, "title": "Page"}}
+	})
+	v.send(t, `{"t":"navigate","url":"broken.example"}`)
+	if got := v.note(t); got != `{"t":"notice","code":"navigate_failed"}` {
+		t.Fatalf("a navigation that failed: %s", got)
+	}
+	before := len(navigated())
+	v.send(t, `{"t":"navigate","url":"hangs.example"}`)
+	waitFor(t, "the hanging navigation", func() bool { return len(navigated()) == before+1 })
+	v.send(t, `{"t":"navigate","url":"one.example"}`)
+	v.send(t, `{"t":"navigate","url":"two.example"}`)
+	v.send(t, `{"t":"key","phase":"down","key":"a","code":"KeyA"}`)
+	if _, err := w.WaitOp("input.key", 2*time.Second); err != nil {
+		t.Fatal("a key waited behind a hanging navigation")
+	}
+	close(release)
+	waitFor(t, "the newest navigation", func() bool {
+		got := navigated()
+		return len(got) == before+2 && got[before+1] == "https://two.example"
+	})
+	time.Sleep(200 * time.Millisecond)
+	if got := navigated(); len(got) != before+2 {
+		t.Fatalf("navigations after the hanging one: %v, want only the newest", got[before:])
+	}
 }
 
 func TestAgentTapsReachTheViewer(t *testing.T) {
