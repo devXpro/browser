@@ -198,7 +198,7 @@ func TestTheHandoffScreenReadsAsTheMockup(t *testing.T) {
 		t.Fatalf("session menu: %+v", r.Actions)
 	}
 	files := section(t, doc, "files")
-	if files.Search != "Поиск по файлам" || files.Preview != 5 || len(files.Rows) != 7 ||
+	if files.Search != "Поиск по файлам" || files.Preview != 3 || len(files.Rows) != 7 ||
 		plain(files.Footer) != "7 файлов · 5,0 МБ из 1 ГБ. Файлы без ссылки удаляются через 30 дней после загрузки." {
 		t.Fatalf("files: %q %d %q", files.Search, files.Preview, files.Footer)
 	}

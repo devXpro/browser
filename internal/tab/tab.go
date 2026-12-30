@@ -497,7 +497,7 @@ func vaultError(t tr, code string) string {
 }
 
 func files(t tr, v View) tabwire.TabSection {
-	sec := tabwire.TabSection{ID: SectionFiles, Title: t.s("sec.files"), Preview: 5}
+	sec := tabwire.TabSection{ID: SectionFiles, Title: t.s("sec.files"), Preview: 3}
 	if len(v.Files) == 0 {
 		sec.Rows = []tabwire.TabRow{{ID: RowNoFiles, Title: t.s("files.none"),
 			Lead: &contract.TabLead{Symbol: "download", Tone: contract.ToneNeutral}}}
