@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -751,5 +753,43 @@ func TestDownloadTokens(t *testing.T) {
 	c.t = c.t.Add(time.Hour)
 	if _, _, err := s.ByDownloadToken(tok); err == nil {
 		t.Fatal("an expired token opened")
+	}
+}
+
+// A download token is the same for the same person, file and expiry (a tab read twice is the same bytes), and
+// another for another person, file or expiry; a token sealed with a random salt, as before, still works.
+func TestDownloadTokensRepeat(t *testing.T) {
+	s, c := newStore(t, nil)
+	f, err := s.PutFile(alice, "a.pdf", "application/pdf", strings.NewReader("%PDF"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.PutFile(alice, "b.pdf", "application/pdf", strings.NewReader("%PDF"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := c.t.Add(time.Hour)
+	tok, _ := s.DownloadToken(alice, f.ID, exp)
+	if again, _ := s.DownloadToken(alice, f.ID, exp); again != tok {
+		t.Fatal("the same token was made twice differently")
+	}
+	others := map[string]string{}
+	others["another file"], _ = s.DownloadToken(alice, g.ID, exp)
+	others["another expiry"], _ = s.DownloadToken(alice, f.ID, exp.Add(time.Second))
+	others["another person"], _ = s.DownloadToken(bob, f.ID, exp)
+	others["another family"], _ = s.DownloadToken(Person{Acc: carol.Acc, ID: alice.ID}, f.ID, exp)
+	for name, o := range others {
+		if o == "" || o == tok {
+			t.Errorf("%s: %q", name, o)
+		}
+	}
+	plain, _ := json.Marshal(downloadClaim{Acc: alice.Acc, Person: alice.ID, File: f.ID, Expires: exp.Unix()})
+	old, err := seal.Seal(s.downloadKey(), "download", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gp, gf, err := s.ByDownloadToken(base64.RawURLEncoding.EncodeToString(old)); err != nil || gp != alice ||
+		gf.ID != f.ID {
+		t.Fatalf("a randomly salted token: %v %v %v", gp, gf, err)
 	}
 }

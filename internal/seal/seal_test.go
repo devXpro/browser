@@ -166,6 +166,49 @@ func TestSealOpenSmall(t *testing.T) {
 	}
 }
 
+// A deterministic seal is the same bytes for the same key, binding and value, and different for anything else; it opens as
+// any sealed value, only under its own key and binding, and does not open once changed.
+func TestDeterministic(t *testing.T) {
+	k := testKeys(t)
+	key := k.Derive("browser/download")
+	a, err := Deterministic(key, "download", []byte(`{"f":"1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := Deterministic(key, "download", []byte(`{"f":"1"}`)); !bytes.Equal(a, again) {
+		t.Fatal("the same value sealed to other bytes")
+	}
+	other, _ := Deterministic(key, "download", []byte(`{"f":"2"}`))
+	bound, _ := Deterministic(key, "index", []byte(`{"f":"1"}`))
+	keyed, _ := Deterministic(k.Registry(), "download", []byte(`{"f":"1"}`))
+	random, _ := Seal(key, "download", []byte(`{"f":"1"}`))
+	for name, b := range map[string][]byte{"another value": other, "another binding": bound, "another key": keyed,
+		"a random seal": random} {
+		if bytes.Equal(a[:headerSize], b[:headerSize]) || bytes.Equal(a, b) {
+			t.Errorf("%s: the same salt or bytes", name)
+		}
+	}
+	if got, err := Open(key, "download", a); err != nil || string(got) != `{"f":"1"}` {
+		t.Fatalf("open: %q %v", got, err)
+	}
+	if _, err := Open(key, "index", a); !errors.Is(err, ErrOpen) {
+		t.Fatalf("another binding: %v", err)
+	}
+	if _, err := Open(k.Registry(), "download", a); !errors.Is(err, ErrOpen) {
+		t.Fatalf("another key: %v", err)
+	}
+	for i := range a {
+		c := bytes.Clone(a)
+		c[i] ^= 1
+		if _, err := Open(key, "download", c); err == nil {
+			t.Fatalf("a change at byte %d opened", i)
+		}
+	}
+	if _, err := Deterministic(key[:16], "download", nil); err == nil {
+		t.Fatal("a short key sealed")
+	}
+}
+
 func TestLoadKEK(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "kek")

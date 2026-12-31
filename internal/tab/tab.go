@@ -150,14 +150,21 @@ const (
 	MaxSiteRows = 80
 	// maxFileTitle clips a file's name in its row.
 	maxFileTitle = 100
-	// DownloadTTL is how long a download link of the tab works; the tab refreshes well within it.
+	// DownloadTTL is how long a download link of the tab works at most; the tab refreshes well within it.
 	DownloadTTL = time.Hour
+	// DownloadBucket is the step of a download link's expiry: links made within one step are the same link, so the
+	// tab reads the same while nothing changes. A link works between DownloadTTL-DownloadBucket and DownloadTTL.
+	DownloadBucket = DownloadTTL / 4
 	// expiryWarning is when a download nobody shares shows its days left (store.ExpiryWarning), fileKeep how long
 	// it is kept (store.FileKeep).
 	expiryWarning = 3 * 24 * time.Hour
 	fileKeep      = 30 * 24 * time.Hour
 	maxURLsShown  = 5
 )
+
+// DownloadExpires is the expiry of a download link made at now: now rounded down to DownloadBucket, plus
+// DownloadTTL. Never later than now+DownloadTTL, never sooner than now+DownloadTTL-DownloadBucket.
+func DownloadExpires(now time.Time) time.Time { return now.Truncate(DownloadBucket).Add(DownloadTTL) }
 
 // SiteRow is the row id of a site.
 func SiteRow(domain string) string { return sitePrefix + domain }

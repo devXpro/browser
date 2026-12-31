@@ -68,7 +68,7 @@ func (s *server) view(p store.Person, lang string) (tab.View, error) {
 		if f.Link.Live(now) {
 			tf.Link = public + "f/" + f.Link.Token + "/" + store.Slug(f.Name)
 			tf.LinkTill = f.Link.Expires
-		} else if tok, err := s.cfg.Store.DownloadToken(p, f.ID, now.Add(tab.DownloadTTL)); err == nil {
+		} else if tok, err := s.cfg.Store.DownloadToken(p, f.ID, tab.DownloadExpires(now)); err == nil {
 			tf.Download = public + "d/" + tok + "/" + store.Slug(f.Name)
 		}
 		v.Files = append(v.Files, tf)

@@ -12,6 +12,9 @@ import (
 // sealed with a key of its own, so nothing is stored for it and nobody can make or read one without the module's key.
 // It is a capability for its short life (the tab hands it only to the file's person, in their own tab document); a
 // share link is the way to give a file to others.
+//
+// A token is deterministic (seal.Deterministic): the same person, file and expiry always give the same token, so a tab
+// read twice over unchanged state is the same bytes. The tab rounds the expiry down to DownloadBucket for that.
 
 // MaxDownloadToken bounds a token the public path takes, in characters.
 const MaxDownloadToken = 1024
@@ -25,13 +28,13 @@ type downloadClaim struct {
 
 func (s *Store) downloadKey() []byte { return s.cfg.Keys.Derive("browser/download") }
 
-// DownloadToken is a token of p's file id that works until expires.
+// DownloadToken is a token of p's file id that works until expires; the same arguments give the same token.
 func (s *Store) DownloadToken(p Person, id string, expires time.Time) (string, error) {
 	plain, err := json.Marshal(downloadClaim{Acc: p.Acc, Person: p.ID, File: id, Expires: expires.Unix()})
 	if err != nil {
 		return "", err
 	}
-	sealed, err := seal.Seal(s.downloadKey(), "download", plain)
+	sealed, err := seal.Deterministic(s.downloadKey(), "download", plain)
 	if err != nil {
 		return "", err
 	}

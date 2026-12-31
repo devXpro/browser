@@ -125,7 +125,8 @@ most 100 MB a file and 1 GB in all.
 - **The person decides what matters.** Payments and captchas go to the person through the hand-off, by the tools'
   own rules; the assistant never presses pay or solves a captcha itself.
 - **Download links** in the person's own tab (Download of a file nobody shares) are sealed tokens of the person,
-  the file and an expiry an hour on: nothing stored, nobody else can make one, and they stop with the file.
+  the file and an expiry 45 to 60 minutes on (rounded to a quarter hour, so the same link repeats while the tab is
+  unchanged): nothing stored, nobody else can make one, and they stop with the file.
 - **Share links** are random 128-bit tokens on the module's public path, expire (24 hours by default, at most 30
   days, or until removed), and stop working at once when unpublished or when the file is deleted. A link is a
   capability: whoever holds it can download the file until it expires or the person removes it, also after the

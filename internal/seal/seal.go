@@ -174,10 +174,17 @@ type Writer struct {
 
 // NewWriter starts a sealed stream for binding under key into dst: it writes the header at once.
 func NewWriter(dst io.Writer, key []byte, binding string) (*Writer, error) {
+	salt := make([]byte, saltSize)
+	_, _ = rand.Read(salt)
+	return newWriter(dst, key, binding, salt)
+}
+
+// newWriter is NewWriter with the header's salt given.
+func newWriter(dst io.Writer, key []byte, binding string, salt []byte) (*Writer, error) {
 	header := make([]byte, headerSize)
 	copy(header, magic)
 	header[len(magic)] = version
-	_, _ = rand.Read(header[len(magic)+1:])
+	copy(header[len(magic)+1:], salt)
 	fk, err := fileKey(key, header[len(magic)+1:], binding)
 	if err != nil {
 		return nil, err
@@ -362,8 +369,14 @@ func (r *Reader) advance() error {
 
 // Seal seals a small value at once (an index, a state).
 func Seal(key []byte, binding string, plain []byte) ([]byte, error) {
+	salt := make([]byte, saltSize)
+	_, _ = rand.Read(salt)
+	return sealSalted(key, binding, plain, salt)
+}
+
+func sealSalted(key []byte, binding string, plain, salt []byte) ([]byte, error) {
 	var b bytes.Buffer
-	w, err := NewWriter(&b, key, binding)
+	w, err := newWriter(&b, key, binding, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -374,6 +387,25 @@ func Seal(key []byte, binding string, plain []byte) ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// Deterministic seals a small value as Seal does, but the same key, binding and value always give the same bytes: the
+// header's salt is an HMAC of the value under a key of its own (derived from key and binding) instead of random. The
+// file key, and with it every nonce, is then fresh for every distinct value and reused only for the very same value,
+// which seals to the very same bytes; so it reveals nothing but that two sealed values are equal. For values a
+// document repeats on every read (the download tokens). Open opens it as any sealed value.
+func Deterministic(key []byte, binding string, plain []byte) ([]byte, error) {
+	if len(key) != KeySize {
+		return nil, errors.New("seal: a key is 32 bytes")
+	}
+	sk, err := hkdf.Key(sha256.New, key, nil, "browser/fixed-salt/"+binding, KeySize)
+	if err != nil {
+		return nil, err
+	}
+	m := hmac.New(sha256.New, sk)
+	clear(sk)
+	m.Write(plain)
+	return sealSalted(key, binding, plain, m.Sum(nil))
 }
 
 // Open opens what Seal sealed.

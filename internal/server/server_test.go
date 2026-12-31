@@ -84,6 +84,7 @@ type world struct {
 	ob       *outbox.Store
 	logs     *lockedBuffer
 	dir      string
+	frozen   atomic.Pointer[time.Time] // the clock of main and the store, when a test stops it; nil: the real one
 
 	mu       sync.Mutex
 	fakes    map[string]*workertest.Worker // by person id
@@ -106,7 +107,7 @@ func newWorld(t *testing.T, opts ...func(*tools.Service)) *world {
 	_, _ = rand.Read(kek)
 	keys, _ := seal.NewKeys(kek, "browser")
 	w.dir = t.TempDir()
-	w.st, err = store.New(store.Config{Dir: w.dir, Keys: keys})
+	w.st, err = store.New(store.Config{Dir: w.dir, Keys: keys, Now: w.now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func newWorld(t *testing.T, opts ...func(*tools.Service)) *world {
 		o(svc)
 	}
 	w.srv = httptest.NewServer(server.New(server.Config{Verifier: v, HubAuth: ha, Requests: requests,
-		Sessions: sessions, Vault: rcv, Store: w.st, Outbox: w.ob, Tools: svc, Log: log}))
+		Sessions: sessions, Vault: rcv, Store: w.st, Outbox: w.ob, Tools: svc, Log: log, Now: w.now}))
 	w.workersV = &hubtest.Workers{Limit: 2, OnStart: w.startWorker}
 	w.live = &hubtest.LiveService{}
 	w.poller = &hubtest.Poller{Hub: w.hub, Base: w.srv.URL, Services: &hubtest.Services{Workers: w.workersV, Live: w.live}}
@@ -148,6 +149,13 @@ func newWorld(t *testing.T, opts ...func(*tools.Service)) *world {
 		w.srv.Close()
 	})
 	return w
+}
+
+func (w *world) now() time.Time {
+	if t := w.frozen.Load(); t != nil {
+		return *t
+	}
+	return time.Now()
 }
 
 type filler struct{ m *session.Manager }
@@ -237,6 +245,17 @@ func (w *world) tabDoc(p store.Person) tabwire.TabDocument {
 // tabDocIn is the tab in the language of an Accept-Language ("" sends none).
 func (w *world) tabDocIn(p store.Person, lang string) tabwire.TabDocument {
 	w.t.Helper()
+	body := w.tabRaw(p, lang)
+	var doc tabwire.TabDocument
+	if err := json.Unmarshal(body, &doc); err != nil {
+		w.t.Fatal(err)
+	}
+	return doc
+}
+
+// tabRaw is the tab's bytes, as the module answers them.
+func (w *world) tabRaw(p store.Person, lang string) []byte {
+	w.t.Helper()
 	req := w.hub.Request(http.MethodGet, w.srv.URL, contract.PathTab, nil,
 		hubtest.Who{Scope: contract.ScopeTab, Account: p.Acc, Person: p.ID, Name: "A", Role: "member"})
 	if lang != "" {
@@ -249,11 +268,7 @@ func (w *world) tabDocIn(p store.Person, lang string) tabwire.TabDocument {
 	if err := tabwire.CheckDocument(body); err != nil {
 		w.t.Fatalf("the tab breaks a rule of the contract: %v\n%s", err, body)
 	}
-	var doc tabwire.TabDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
-		w.t.Fatal(err)
-	}
-	return doc
+	return body
 }
 
 // tabPage is a row's page.
@@ -1475,6 +1490,67 @@ func TestTheTabsDownloadLinks(t *testing.T) {
 	}
 	if status, _, _ := hubtest.Do(nil, w.hub.PublicRequest(http.MethodGet, w.srv.URL, path, nil)); status != http.StatusNotFound {
 		t.Fatalf("a deleted file's download: %d", status)
+	}
+}
+
+// Two reads of the tab over unchanged state are the same bytes, download links included (the hub's conformance and
+// ETags rely on it). Within one DownloadBucket the link stays; past it the next read has a new link, and the earlier
+// one still works until its own expiry, which is never more than DownloadTTL after it was read.
+func TestTwoReadsSameBytes(t *testing.T) {
+	w := newWorld(t)
+	at := time.Date(2026, 12, 31, 16, 0, 1, 0, time.UTC)
+	w.frozen.Store(&at)
+	f, err := w.st.PutFile(alice, "Счёт 12-2026.pdf", "application/pdf", strings.NewReader("%PDF-1.7 the bill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.st.PutFile(alice, "photo.png", "image/png", strings.NewReader("png")); err != nil {
+		t.Fatal(err)
+	}
+	first := w.tabRaw(alice, "")
+	if second := w.tabRaw(alice, ""); !bytes.Equal(first, second) {
+		t.Fatalf("two reads differ:\n%s\n%s", first, second)
+	}
+	if !bytes.Contains(first, []byte("/public/d/")) {
+		t.Fatalf("no download link to compare: %s", first)
+	}
+	link := func() string {
+		dl, ok := tab.Find(w.tabDoc(alice), "files", f.ID, "download")
+		if !ok {
+			t.Fatal("no download")
+		}
+		return dl.URL
+	}
+	works := func(url string) bool {
+		path := "/api/public/d/" + strings.TrimPrefix(url, hubtest.Issuer+"/api/browser/public/d/")
+		status, _, _ := hubtest.Do(nil, w.hub.PublicRequest(http.MethodGet, w.srv.URL, path, nil))
+		return status == http.StatusOK
+	}
+	old := link()
+	later := at.Add(tab.DownloadBucket - 2*time.Second) // the same bucket
+	w.frozen.Store(&later)
+	if got := link(); got != old {
+		t.Fatalf("the link changed within its bucket: %s %s", old, got)
+	}
+	next := at.Add(tab.DownloadBucket) // the next bucket
+	w.frozen.Store(&next)
+	fresh := link()
+	if fresh == old || !works(old) || !works(fresh) {
+		t.Fatalf("past the bucket: a new link %v, the old one works %v, the new one %v", fresh != old, works(old),
+			works(fresh))
+	}
+	end := at.Truncate(tab.DownloadBucket).Add(tab.DownloadTTL) // the old link's expiry
+	if end.After(at.Add(tab.DownloadTTL)) || end.Before(at.Add(tab.DownloadTTL-tab.DownloadBucket)) {
+		t.Fatalf("the expiry %v of a link read at %v", end, at)
+	}
+	before := end.Add(-time.Second)
+	w.frozen.Store(&before)
+	if !works(old) {
+		t.Fatal("the link stopped before its expiry")
+	}
+	w.frozen.Store(&end)
+	if works(old) {
+		t.Fatal("the link works past its expiry")
 	}
 }
 
