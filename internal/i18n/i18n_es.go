@@ -31,6 +31,7 @@ var textsES = map[string]string{
 	"stopping":              "Guardando el perfil…",
 	"stopped":               "Detenido",
 	"stopped.at":            "detenido a las\u00a0%s",
+	"running.footer":        "Se detiene solo tras 5 minutos sin uso.",
 	"stopped.footer":        "Tu asistente lo inicia cuando necesita un navegador.",
 
 	"end.idle":      "Detenido tras 5 minutos sin uso.",
@@ -47,7 +48,7 @@ var textsES = map[string]string{
 	"saved.session": "Sesión guardada.",
 	"unsaved":       "No se pudo guardar el perfil: se mantiene el anterior.",
 
-	"restarted":           "El navegador se reinició",
+	"restarted":           "El navegador se reinició.",
 	"restart.why.memory":  "Sin memoria.",
 	"restart.why.crash":   "El navegador falló.",
 	"restart.why.unknown": "El navegador dejó de responder.",

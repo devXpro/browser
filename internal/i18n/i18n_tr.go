@@ -31,6 +31,7 @@ var textsTR = map[string]string{
 	"stopping":              "Profil kaydediliyor…",
 	"stopped":               "Çalışmıyor",
 	"stopped.at":            "%s\u00a0saatinde durduruldu",
+	"running.footer":        "5 dakika kullanılmazsa kendiliğinden durur.",
 	"stopped.footer":        "Asistanınız tarayıcıya ihtiyaç duyduğunda onu başlatır.",
 
 	"end.idle":      "5 dakika kullanılmadığı için durduruldu.",
@@ -47,7 +48,7 @@ var textsTR = map[string]string{
 	"saved.session": "Oturum kaydedildi.",
 	"unsaved":       "Profil kaydedilemedi: önceki profil duruyor.",
 
-	"restarted":           "Tarayıcı yeniden başlatıldı",
+	"restarted":           "Tarayıcı yeniden başlatıldı.",
 	"restart.why.memory":  "Bellek yetmedi.",
 	"restart.why.crash":   "Tarayıcı çöktü.",
 	"restart.why.unknown": "Tarayıcı yanıt vermeyi bıraktı.",

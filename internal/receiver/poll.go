@@ -89,7 +89,15 @@ func (m *Manager) pollLoop(ctx context.Context, r *person) {
 			if r.lastError == ErrUnreachable || r.lastError == ErrRateLimited {
 				r.lastError = ""
 			}
+			seen := m.now()
+			keep := seen.Sub(r.seenKept) >= seenEvery
+			if keep {
+				r.seenKept = seen
+			}
 			m.mu.Unlock()
+			if keep {
+				m.keepSeen(r.p, seen)
+			}
 			if m.handle(r, pr, ans.Events) {
 				return
 			}

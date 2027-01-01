@@ -31,6 +31,7 @@ var textsRU = map[string]string{
 	"stopping":              "Сохраняет профиль…",
 	"stopped":               "Не запущен",
 	"stopped.at":            "остановлен в\u00a0%s",
+	"running.footer":        "Остановится сам после 5 минут без дела.",
 	"stopped.footer":        "Ассистент запустит его, когда понадобится браузер.",
 
 	"end.idle":      "Остановлен после 5 минут без дела.",
@@ -47,7 +48,7 @@ var textsRU = map[string]string{
 	"saved.session": "Сессия сохранена.",
 	"unsaved":       "Профиль сохранить не удалось: остался предыдущий.",
 
-	"restarted":           "Браузер перезапускался",
+	"restarted":           "Браузер перезапускался.",
 	"restart.why.memory":  "Не хватило памяти.",
 	"restart.why.crash":   "Браузер упал.",
 	"restart.why.unknown": "Браузер перестал отвечать.",

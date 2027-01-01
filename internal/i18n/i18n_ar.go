@@ -31,6 +31,7 @@ var textsAR = map[string]string{
 	"stopping":              "جارٍ حفظ الملف الشخصي…",
 	"stopped":               "متوقف",
 	"stopped.at":            "توقف عند\u00a0%s",
+	"running.footer":        "يتوقف تلقائيًا بعد 5 دقائق دون استخدام.",
 	"stopped.footer":        "يشغّله مساعدك عندما يحتاج إلى متصفح.",
 
 	"end.idle":      "توقف بعد 5 دقائق دون استخدام.",
@@ -47,7 +48,7 @@ var textsAR = map[string]string{
 	"saved.session": "تم حفظ الجلسة.",
 	"unsaved":       "تعذّر حفظ الملف الشخصي: بقي الملف السابق.",
 
-	"restarted":           "أُعيد تشغيل المتصفح",
+	"restarted":           "أُعيد تشغيل المتصفح.",
 	"restart.why.memory":  "نفدت الذاكرة.",
 	"restart.why.crash":   "تعطل المتصفح.",
 	"restart.why.unknown": "توقف المتصفح عن الاستجابة.",

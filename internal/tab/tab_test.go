@@ -275,8 +275,8 @@ func TestTheOtherStatesReadAsTheMockups(t *testing.T) {
 		t.Fatalf("queued: %+v %q", r, s.Footer)
 	}
 	s, _ = row("B04-restarted", "session")
-	if len(s.Rows) != 2 || s.Rows[1].Title != "Браузер перезапускался" || s.Rows[1].Lead.Tone != "warning" ||
-		plain(s.Footer) != "Не хватило памяти. Снова открыты только вкладки ассистента. Не открылись: "+
+	if len(s.Rows) != 1 || s.Rows[0].Lead.Tone != "warning" ||
+		plain(s.Footer) != "Браузер перезапускался. Не хватило памяти. Снова открыты только вкладки ассистента. Не открылись: "+
 			"tickets.example.net, mail.example.net." { // hosts only, never a page's own path (SR3 I5)
 		t.Fatalf("restarted: %+v %q", s.Rows, s.Footer)
 	}
@@ -338,6 +338,25 @@ func TestTheOtherStatesReadAsTheMockups(t *testing.T) {
 	if doc := tab.Document(st["screen-open"]); doc.Attention != nil || !doc.Sections[0].Rows[0].Actions[0].Plain() ||
 		doc.RefreshAfter != 15 {
 		t.Fatalf("screen open: %+v", doc.Sections[0].Rows[0].Actions)
+	}
+}
+
+// The session section has one row and a footer in every state: what the browser does changes its words, and nothing
+// below it moves but for the attention card, which alone comes in above the list.
+func TestTheSessionSectionKeepsItsShape(t *testing.T) {
+	for _, lang := range i18n.Languages {
+		for name, v := range states(lang) {
+			doc := tab.Document(v)
+			if s := doc.Sections[0]; s.ID != "session" || len(s.Rows) != 1 || s.Footer == "" || s.Rows[0].Lead == nil {
+				t.Errorf("%s %s: the first section %+v", lang, name, s)
+			}
+			if doc.Sections[1].ID != "files" {
+				t.Errorf("%s %s: %s comes in under the session", lang, name, doc.Sections[1].ID)
+			}
+			if (doc.Attention != nil) != (name == "B01-handoff") {
+				t.Errorf("%s %s: attention %+v", lang, name, doc.Attention)
+			}
+		}
 	}
 }
 

@@ -31,6 +31,7 @@ var textsIT = map[string]string{
 	"stopping":              "Salvataggio del profilo…",
 	"stopped":               "Non in esecuzione",
 	"stopped.at":            "fermato alle\u00a0%s",
+	"running.footer":        "Si ferma da solo dopo 5 minuti di inattività.",
 	"stopped.footer":        "Il tuo assistente lo avvia quando gli serve un browser.",
 
 	"end.idle":      "Fermato dopo 5 minuti di inattività.",
@@ -47,7 +48,7 @@ var textsIT = map[string]string{
 	"saved.session": "Sessione salvata.",
 	"unsaved":       "Impossibile salvare il profilo: resta quello precedente.",
 
-	"restarted":           "Il browser si è riavviato",
+	"restarted":           "Il browser si è riavviato.",
 	"restart.why.memory":  "Memoria esaurita.",
 	"restart.why.crash":   "Il browser si è bloccato.",
 	"restart.why.unknown": "Il browser ha smesso di rispondere.",

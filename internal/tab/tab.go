@@ -110,16 +110,15 @@ const (
 	SectionSites   = "sites"
 	SectionReset   = "reset"
 
-	RowState     = "state"
-	RowRestarted = "restarted"
-	RowPair      = "pair"
-	RowPairing   = "pairing"
-	RowPaired    = "paired"
-	RowNoFiles   = "none"
-	RowNoSites   = "none"
-	RowReset     = "reset"
-	RowTrimmed   = "trimmed"
-	sitePrefix   = "site:"
+	RowState   = "state"
+	RowPair    = "pair"
+	RowPairing = "pairing"
+	RowPaired  = "paired"
+	RowNoFiles = "none"
+	RowNoSites = "none"
+	RowReset   = "reset"
+	RowTrimmed = "trimmed"
+	sitePrefix = "site:"
 
 	ActScreen    = "screen" // the attention card's: the hand-off's screen
 	ActOpen      = "open"   // the session row's: the browser's screen
@@ -306,6 +305,8 @@ func attention(t tr, v View) *tabwire.TabAttention {
 		Action: tabwire.TabAction{ID: ActScreen, Title: t.s("act.screen"), Icon: "screen", Live: v.LiveSession}}
 }
 
+// session is «Сессия»: one row and always a footer, so that a browser that starts, stops or restarts changes words and
+// moves nothing below it.
 func session(t tr, v View) tabwire.TabSection {
 	sec := tabwire.TabSection{ID: SectionSession, Title: t.s("sec.session")}
 	row := tabwire.TabRow{ID: RowState}
@@ -325,15 +326,23 @@ func session(t tr, v View) tabwire.TabSection {
 	case "starting":
 		row.Title = t.s("starting")
 		row.Lead = &contract.TabLead{Symbol: "clock", Tone: contract.ToneNeutral}
+		footer = append(footer, t.s("running.footer"))
 	case "stopping":
 		row.Title = t.s("stopping")
 		row.Lead = &contract.TabLead{Symbol: "clock", Tone: contract.ToneNeutral}
+		footer = append(footer, t.s("stopped.footer"))
 	case "running":
 		row.Title = t.s("running")
 		if h := host(v.URL); h != "" {
 			row.Title = clipped(t.s("running.on", h), contract.TabMaxText)
 		}
 		row.Lead = &contract.TabLead{Symbol: "play", Tone: contract.ToneSuccess}
+		if v.RestartReason != "" {
+			row.Lead.Tone = contract.ToneWarning
+			footer = append(footer, restartWords(t, v))
+		} else {
+			footer = append(footer, t.s("running.footer"))
+		}
 		hold := ""
 		if v.Now.Before(v.HoldUntil) {
 			hold = t.s("hold.until", clock(v.HoldUntil))
@@ -362,11 +371,6 @@ func session(t tr, v View) tabwire.TabSection {
 		}
 	}
 	sec.Rows = append(sec.Rows, row)
-	if v.State == "running" && v.RestartReason != "" {
-		sec.Rows = append(sec.Rows, tabwire.TabRow{ID: RowRestarted, Title: t.s("restarted"),
-			Lead: &contract.TabLead{Symbol: "attention", Tone: contract.ToneWarning}})
-		footer = append(footer, restartWords(t, v))
-	}
 	for _, key := range v.Notes {
 		footer = append(footer, t.s(key))
 	}
@@ -374,7 +378,8 @@ func session(t tr, v View) tabwire.TabSection {
 	return sec
 }
 
-// restartWords is the footer of the restart row: why, what came back, and the hosts of the tabs that did not.
+// restartWords is the footer of a browser that restarted: that it did, why, what came back, and the hosts of the tabs
+// that did not.
 func restartWords(t tr, v View) string {
 	why := "restart.why.unknown"
 	switch v.RestartReason {
@@ -383,7 +388,7 @@ func restartWords(t tr, v View) string {
 	case "crash":
 		why = "restart.why.crash"
 	}
-	words := t.s(why) + " " + t.s("restart.tabs")
+	words := t.s("restarted") + " " + t.s(why) + " " + t.s("restart.tabs")
 	if len(v.NotReopened) > 0 {
 		var urls []string
 		for _, u := range v.NotReopened[:min(len(v.NotReopened), maxURLsShown)] {

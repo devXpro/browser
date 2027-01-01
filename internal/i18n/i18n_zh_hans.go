@@ -31,6 +31,7 @@ var textsZHHans = map[string]string{
 	"stopping":              "正在保存个人资料…",
 	"stopped":               "未运行",
 	"stopped.at":            "已于\u00a0%s\u00a0停止",
+	"running.footer":        "5 分钟未使用时会自动停止。",
 	"stopped.footer":        "助手需要浏览器时会自动启动它。",
 
 	"end.idle":      "5 分钟未使用，已停止。",
@@ -47,7 +48,7 @@ var textsZHHans = map[string]string{
 	"saved.session": "会话已保存。",
 	"unsaved":       "无法保存个人资料：保留了之前的版本。",
 
-	"restarted":           "浏览器已重新启动",
+	"restarted":           "浏览器已重新启动。",
 	"restart.why.memory":  "内存不足。",
 	"restart.why.crash":   "浏览器崩溃了。",
 	"restart.why.unknown": "浏览器停止响应。",

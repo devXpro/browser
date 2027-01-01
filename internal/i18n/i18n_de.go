@@ -31,6 +31,7 @@ var textsDE = map[string]string{
 	"stopping":              "Profil wird gespeichert…",
 	"stopped":               "Läuft nicht",
 	"stopped.at":            "beendet um\u00a0%s",
+	"running.footer":        "Er beendet sich nach 5 Minuten ohne Nutzung von selbst.",
 	"stopped.footer":        "Dein Assistent startet ihn, wenn er einen Browser braucht.",
 
 	"end.idle":      "Nach 5 Minuten ohne Nutzung beendet.",
@@ -47,7 +48,7 @@ var textsDE = map[string]string{
 	"saved.session": "Sitzung gespeichert.",
 	"unsaved":       "Das Profil konnte nicht gespeichert werden: Das vorherige bleibt.",
 
-	"restarted":           "Der Browser wurde neu gestartet",
+	"restarted":           "Der Browser wurde neu gestartet.",
 	"restart.why.memory":  "Nicht genug Arbeitsspeicher.",
 	"restart.why.crash":   "Der Browser ist abgestürzt.",
 	"restart.why.unknown": "Der Browser hat nicht mehr reagiert.",

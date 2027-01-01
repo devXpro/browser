@@ -34,6 +34,7 @@ var textsEN = map[string]string{
 	"stopping":              "Saving the profile…",
 	"stopped":               "Not running",
 	"stopped.at":            "stopped at\u00a0%s",
+	"running.footer":        "It stops by itself after 5 minutes without use.",
 	"stopped.footer":        "Your assistant starts it when it needs a browser.",
 
 	"end.idle":      "Stopped after 5 minutes without use.",
@@ -50,7 +51,7 @@ var textsEN = map[string]string{
 	"saved.session": "Session saved.",
 	"unsaved":       "The profile could not be saved: the previous one stays.",
 
-	"restarted":           "The browser restarted",
+	"restarted":           "The browser restarted.",
 	"restart.why.memory":  "Out of memory.",
 	"restart.why.crash":   "The browser crashed.",
 	"restart.why.unknown": "The browser stopped responding.",

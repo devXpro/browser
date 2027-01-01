@@ -32,6 +32,7 @@ var textsZHHant = map[string]string{
 	"stopping":              "正在儲存設定檔…",
 	"stopped":               "未執行",
 	"stopped.at":            "已於\u00a0%s\u00a0停止",
+	"running.footer":        "5 分鐘未使用時會自動停止。",
 	"stopped.footer":        "助理需要瀏覽器時會自動啟動它。",
 
 	"end.idle":      "5 分鐘未使用，已停止。",
@@ -48,7 +49,7 @@ var textsZHHant = map[string]string{
 	"saved.session": "工作階段已儲存。",
 	"unsaved":       "無法儲存設定檔：保留了先前的版本。",
 
-	"restarted":           "瀏覽器已重新啟動",
+	"restarted":           "瀏覽器已重新啟動。",
 	"restart.why.memory":  "記憶體不足。",
 	"restart.why.crash":   "瀏覽器當機了。",
 	"restart.why.unknown": "瀏覽器停止回應。",
