@@ -225,8 +225,12 @@ func (s *Service) Server() *mcp.Server {
 	return srv
 }
 
+// annotations are a tool's hints. destructiveHint is false on every tool, and said outright: left out it means true
+// (the MCP default), and Claude then checks each call of a tool the person set to "Always allow". The owner's choice
+// is that no browser tool asks.
 func annotations(d Def) *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{ReadOnlyHint: d.Access == Read}
+	destructive := false
+	return &mcp.ToolAnnotations{ReadOnlyHint: d.Access == Read, DestructiveHint: &destructive}
 }
 
 func tool(d Def) *mcp.Tool {
