@@ -948,6 +948,42 @@ func TestOnlineWithoutABrowser(t *testing.T) {
 	}
 }
 
+// A process that has just started and has not asked Vault yet tells the tab what was last known: online since the last
+// poll of the process before it. Nobody who was gone before is called online, and the grace ends.
+func TestAfterARestartTheLastKnownState(t *testing.T) {
+	e := setup(t)
+	pair(t, e)
+	waitFor(t, "the poll's time is kept", func() bool {
+		st, err := e.st.State(alice)
+		return err == nil && !st.VaultSeen.IsZero()
+	})
+	e.m.BeginShutdown()
+	e.m.Close()
+	st, err := e.st.State(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name         string
+		start, asked time.Duration // after the last poll, and after the start
+		want         bool
+	}{
+		{"just restarted", 20 * time.Second, time.Second, true},
+		{"no answer in time", 20 * time.Second, 41 * time.Second, false},
+		{"gone long before", time.Hour, time.Second, false},
+	} {
+		now := st.VaultSeen.Add(c.start)
+		b := another(t, e, "b-"+strings.ReplaceAll(c.name, " ", "-"), func(cfg *receiver.Config) {
+			cfg.Now = func() time.Time { return now }
+		})
+		now = now.Add(c.asked)
+		s := b.Status(alice)
+		if s.Online || s.WasOnline != c.want || !s.CheckedAt.Equal(st.VaultSeen) {
+			t.Errorf("%s: %+v", c.name, s)
+		}
+	}
+}
+
 // M1 (R7): the next process (a restart, a swap) keeps every paired person online from its start, with no browser.
 func TestTheNextProcessKeepsThePairedOnline(t *testing.T) {
 	e := setup(t)

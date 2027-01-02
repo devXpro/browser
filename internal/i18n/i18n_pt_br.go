@@ -31,6 +31,7 @@ var textsPTBR = map[string]string{
 	"stopping":              "Salvando o perfil…",
 	"stopped":               "Parado",
 	"stopped.at":            "parado às\u00a0%s",
+	"running.footer":        "Ele para sozinho após 5 minutos sem uso.",
 	"stopped.footer":        "Seu assistente o inicia quando precisar de um navegador.",
 
 	"end.idle":      "Parado após 5 minutos sem uso.",
@@ -47,7 +48,7 @@ var textsPTBR = map[string]string{
 	"saved.session": "Sessão salva.",
 	"unsaved":       "Não foi possível salvar o perfil: o anterior continua.",
 
-	"restarted":           "O navegador reiniciou",
+	"restarted":           "O navegador reiniciou.",
 	"restart.why.memory":  "Sem memória.",
 	"restart.why.crash":   "O navegador travou.",
 	"restart.why.unknown": "O navegador parou de responder.",

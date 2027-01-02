@@ -95,8 +95,13 @@ var (
 
 // Timings of the protocol (vault docs/PROTOCOL.md §8, §9).
 const (
-	pollWait     = wire.MaxWait
-	onlineFor    = 40 * time.Second
+	pollWait  = wire.MaxWait
+	onlineFor = 40 * time.Second
+	// seenEvery is how often a poll's time is kept (store.State.VaultSeen), and seenBefore how long before this process
+	// started it may be for the connection to have been online until then: the time between two keeps, a held poll
+	// and the restart itself.
+	seenEvery    = time.Minute
+	seenBefore   = 3 * time.Minute
 	maxBackoff   = 60 * time.Second
 	reportFor    = 60 * time.Second
 	doneKeep     = 10 * time.Minute
@@ -276,14 +281,17 @@ type Status struct {
 	Fingerprint       string
 	DeviceFingerprint string
 	Online            bool
+	// WasOnline: this process has just started and no poll was answered yet, but the process before it was online when
+	// it ended. The tab shows the connection as it was; nothing else may count on it.
+	WasOnline bool
 	// Code is the pairing code while pairing: the identity key's fingerprint, in groups of four.
 	Code      string
 	Phase     string
 	ExpiresAt time.Time
 	LastError string
 	Recent    []Fill
-	// CheckedAt is when Vault last answered this process's poll for the person, or the pairing's approval before
-	// any; zero when not paired.
+	// CheckedAt is when Vault last answered a poll for the person (this process's, else the one kept by the process
+	// before it), or the pairing's approval before any; zero when not paired.
 	CheckedAt time.Time
 }
 
@@ -297,6 +305,7 @@ type Manager struct {
 	group sync.WaitGroup
 	// shutting is set when the module begins to shut down: no new poll, no report retry.
 	shutting atomic.Bool
+	started  time.Time // when this process started
 
 	mu     sync.Mutex
 	people map[store.Person]*person
@@ -322,6 +331,8 @@ type person struct {
 	lastPoll  time.Time
 	// checked is when Vault last answered a poll, kept after the poll loop ends (the tab's «Проверено»).
 	checked time.Time
+	// seenKept is when this process last kept the time of a poll (keepSeen).
+	seenKept time.Time
 
 	polling bool               // a poll loop runs
 	cancel  context.CancelFunc // ends the poll loop
@@ -419,7 +430,7 @@ func New(cfg Config) *Manager {
 		lim.ShareEvery = cfg.ShareEvery
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, log: cfg.Log, ctx: ctx, stop: stop, people: map[store.Person]*person{},
+	return &Manager{cfg: cfg, log: cfg.Log, started: cfg.Now(), ctx: ctx, stop: stop, people: map[store.Person]*person{},
 		forgotten: map[store.Person]time.Time{}, familyPairs: map[string][]time.Time{},
 		cli: &client{hub: cfg.Hub, http: cfg.HTTP, limit: newLimiter(lim)}}
 }
@@ -447,25 +458,31 @@ func (m *Manager) get(p store.Person) *person {
 
 // load gives the person's pairing, nil when not paired.
 func (m *Manager) load(p store.Person) (*Pairing, error) {
+	pr, _, err := m.loadSeen(p)
+	return pr, err
+}
+
+// loadSeen is load, with when vault last answered a poll as kept (keepSeen), zero for never.
+func (m *Manager) loadSeen(p store.Person) (*Pairing, time.Time, error) {
 	st, err := m.cfg.States.State(p)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if len(st.Vault) == 0 {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	var pr Pairing
 	if err := json.Unmarshal(st.Vault, &pr); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if pr.Inst == "" {
 		// A pairing kept before the instance id was: it gets one, once, kept from now on.
 		pr.Inst = wire.Nonce()
 		if err := m.save(p, &pr); err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 	}
-	return &pr, nil
+	return &pr, st.VaultSeen, nil
 }
 
 func (m *Manager) save(p store.Person, pr *Pairing) error {
@@ -485,13 +502,34 @@ func (m *Manager) save(p store.Person, pr *Pairing) error {
 	}
 	return m.cfg.States.UpdateState(p, func(st *store.State) error {
 		st.Vault = raw
+		if raw == nil {
+			st.VaultSeen = time.Time{}
+		}
 		return nil
 	})
 }
 
+// keepSeen keeps when vault last answered the person's poll, for the next process (Status.WasOnline).
+func (m *Manager) keepSeen(p store.Person, at time.Time) {
+	m.mu.Lock()
+	gone := m.forgottenLocked(p)
+	m.mu.Unlock()
+	if gone {
+		return // never a deleted person's state again (SR1 L15)
+	}
+	if err := m.cfg.States.UpdateState(p, func(st *store.State) error {
+		if len(st.Vault) > 0 {
+			st.VaultSeen = at
+		}
+		return nil
+	}); err != nil {
+		m.log.Warn("the time of a vault poll could not be kept", "error", err.Error())
+	}
+}
+
 // Status is the person's receiver for the tab and the tools.
 func (m *Manager) Status(p store.Person) Status {
-	pr, err := m.load(p)
+	pr, seen, err := m.loadSeen(p)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.get(p)
@@ -509,6 +547,10 @@ func (m *Manager) Status(p store.Person) Status {
 		// As Vault counts it (PROTOCOL §8.5): a poll answered within onlineFor; Vault's own tab says the same.
 		s.Online = !r.lastPoll.IsZero() && m.now().Sub(r.lastPoll) < onlineFor
 		s.CheckedAt = r.checked
+		if s.CheckedAt.IsZero() && !seen.IsZero() {
+			s.CheckedAt = seen
+			s.WasOnline = m.now().Sub(m.started) < onlineFor && m.started.Sub(seen) < seenBefore
+		}
 		if s.CheckedAt.IsZero() {
 			// Vault answered last when the pairing was approved: in this process no poll ran yet (no browser since
 			// a restart or an update), so the tab still says when the connection was last checked.

@@ -460,6 +460,9 @@ type State struct {
 	PendingClears []string `json:"pending_clears,omitempty"`
 	// Trimmed are the sites whose stored data the last save left out, too much to keep (the worker says which).
 	Trimmed []string `json:"trimmed,omitempty"`
+	// VaultSeen is when Vault last answered the person's receiver, kept about once a minute: the next process says so
+	// until it has asked itself (package receiver).
+	VaultSeen time.Time `json:"vault_seen,omitzero"`
 	// Lang is the language the person last read the tab in: the hand-off's alert speaks it.
 	Lang string `json:"lang,omitempty"`
 }

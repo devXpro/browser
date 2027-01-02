@@ -31,6 +31,7 @@ var textsPL = map[string]string{
 	"stopping":              "Zapisywanie profilu…",
 	"stopped":               "Nie działa",
 	"stopped.at":            "zatrzymano o\u00a0%s",
+	"running.footer":        "Zatrzyma się sama po 5 minutach bezczynności.",
 	"stopped.footer":        "Asystent uruchomi ją, gdy będzie potrzebował przeglądarki.",
 
 	"end.idle":      "Zatrzymano po 5 minutach bezczynności.",
@@ -47,7 +48,7 @@ var textsPL = map[string]string{
 	"saved.session": "Sesja zapisana.",
 	"unsaved":       "Nie udało się zapisać profilu: pozostał poprzedni.",
 
-	"restarted":           "Przeglądarka została uruchomiona ponownie",
+	"restarted":           "Przeglądarka została uruchomiona ponownie.",
 	"restart.why.memory":  "Zabrakło pamięci.",
 	"restart.why.crash":   "Przeglądarka uległa awarii.",
 	"restart.why.unknown": "Przeglądarka przestała odpowiadać.",

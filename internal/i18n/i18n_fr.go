@@ -31,6 +31,7 @@ var textsFR = map[string]string{
 	"stopping":              "Enregistrement du profil…",
 	"stopped":               "Arrêté",
 	"stopped.at":            "arrêté à\u00a0%s",
+	"running.footer":        "Il s’arrête tout seul après 5 minutes d’inactivité.",
 	"stopped.footer":        "Votre assistant le démarre quand il a besoin d’un navigateur.",
 
 	"end.idle":      "Arrêté après 5 minutes d’inactivité.",
@@ -47,7 +48,7 @@ var textsFR = map[string]string{
 	"saved.session": "Session enregistrée.",
 	"unsaved":       "Le profil n’a pas pu être enregistré\u00a0: le précédent est conservé.",
 
-	"restarted":           "Le navigateur a redémarré",
+	"restarted":           "Le navigateur a redémarré.",
 	"restart.why.memory":  "Mémoire insuffisante.",
 	"restart.why.crash":   "Le navigateur a planté.",
 	"restart.why.unknown": "Le navigateur ne répondait plus.",

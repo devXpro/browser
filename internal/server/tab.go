@@ -57,7 +57,7 @@ func (s *server) view(p store.Person, lang string) (tab.View, error) {
 	vs := s.cfg.Vault.Status(p)
 	v.Vault = tab.Vault{State: vs.State, Code: vs.Code, Phase: vs.Phase, ExpiresAt: vs.ExpiresAt, Name: vs.Name,
 		Fingerprint: vs.Fingerprint, DeviceFingerprint: vs.DeviceFingerprint, LastError: vs.LastError,
-		Online: vs.Online, CheckedAt: vs.CheckedAt}
+		Online: vs.Online || vs.WasOnline, CheckedAt: vs.CheckedAt}
 	files, used, err := s.cfg.Store.Files(p)
 	if err != nil {
 		return tab.View{}, err

@@ -31,6 +31,7 @@ var textsNL = map[string]string{
 	"stopping":              "Profiel opslaan…",
 	"stopped":               "Niet actief",
 	"stopped.at":            "gestopt om\u00a0%s",
+	"running.footer":        "Hij stopt vanzelf na 5 minuten zonder gebruik.",
 	"stopped.footer":        "Je assistent start hem wanneer die een browser nodig heeft.",
 
 	"end.idle":      "Gestopt na 5 minuten zonder gebruik.",
@@ -47,7 +48,7 @@ var textsNL = map[string]string{
 	"saved.session": "Sessie opgeslagen.",
 	"unsaved":       "Het profiel kon niet worden opgeslagen: het vorige blijft staan.",
 
-	"restarted":           "De browser is opnieuw gestart",
+	"restarted":           "De browser is opnieuw gestart.",
 	"restart.why.memory":  "Te weinig geheugen.",
 	"restart.why.crash":   "De browser is gecrasht.",
 	"restart.why.unknown": "De browser reageerde niet meer.",
