@@ -126,3 +126,46 @@ def test_an_incognito_restart_keeps_its_identity(tmp_path: Path) -> None:
     assert engine._identity(spec(True)) is first
     assert engine._identity(spec(False)) is not first
     assert not (tmp_path / "incognito" / ".browser-worker" / "identity.json").exists()
+
+
+def test_an_identity_never_names_a_software_gpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bot checks (Akamai) refuse a WebGL renderer of llvmpipe: a drawn one is drawn again, and so is a saved one or
+    one the launcher would raise on; a saved identity with a real GPU stays."""
+    import camoucat.fingerprints as cf
+
+    from browser_worker.config import load
+    from browser_worker.engines import LaunchSpec
+    from browser_worker.engines.camoufox import IDENTITY_FILE, WORKER_DIR, CamoufoxEngine, hardware_gpu
+
+    env = {"HUB_MODULE_URL": "http://main.test:8080", "HUB_WORKER_ID": "w", "HUB_WORKER_TOKEN": "t"}
+    engine = CamoufoxEngine(load({**env, "WORKER_WORK_DIR": str(tmp_path)}))
+    spec = LaunchSpec(
+        proxy_port=1,
+        profile_dir=tmp_path / "profile",
+        downloads_dir=tmp_path / "dl",
+        home_dir=tmp_path / "home",
+        incognito=False,
+        display=":99",
+        screen=(1280, 800),
+        pacing=False,
+    )
+    software = {"vendor": "Mesa", "renderer": "llvmpipe, or similar"}
+    real_draw, draws = cf.generate_fingerprint, 0
+
+    def draw(*args: Any, **kwargs: Any) -> Any:
+        nonlocal draws
+        draws += 1
+        fp = real_draw(*args, **kwargs)
+        return {**fp, "gpu": software} if draws == 1 else fp
+
+    monkeypatch.setattr(cf, "generate_fingerprint", draw)
+    first = engine._identity(spec)
+    assert draws > 1 and hardware_gpu(first, "linux")
+    assert engine._identity(spec) == first
+
+    path = spec.profile_dir / WORKER_DIR / IDENTITY_FILE
+    for bad in (software, {"vendor": "Evil", "renderer": "Evil"}, "llvmpipe", None):
+        path.write_text(json.dumps({**first, "gpu": bad}))
+        again = engine._identity(spec)
+        assert hardware_gpu(again, "linux"), bad
+        assert json.loads(path.read_text()) == again

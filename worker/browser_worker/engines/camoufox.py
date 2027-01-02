@@ -49,6 +49,23 @@ def valid_identity(fp: Any) -> bool:
     return isinstance(ua, str) and "Firefox/" in ua and len(ua) < 512
 
 
+def hardware_gpu(fp: dict[str, Any], identity_os: str) -> tuple[str, str] | None:
+    """The (vendor, renderer) of an identity when it is a real graphics card the pinned model knows on that OS, or
+    None: a software renderer (the model draws llvmpipe now and then) is what bot checks refuse, and the launcher
+    raises on a GPU it has no record of (a saved identity may hold anything)."""
+    from camoucat.fingerprints import is_software_renderer
+    from camoucat.webgl import firefox_gpus
+
+    gpu = fp.get("gpu")
+    if not isinstance(gpu, dict):
+        return None
+    vendor, renderer = gpu.get("vendor"), gpu.get("renderer")
+    if not isinstance(vendor, str) or not isinstance(renderer, str) or is_software_renderer(renderer):
+        return None
+    known = firefox_gpus({"linux": "lin", "windows": "win", "macos": "mac"}[identity_os])
+    return (vendor, renderer) if (vendor, renderer) in known else None
+
+
 PREFS: dict[str, Any] = {
     # A blank start, no session restore: main decides what opens.
     "browser.startup.page": 0,
@@ -168,9 +185,9 @@ class CamoufoxEngine:
             try:
                 if path.stat().st_size <= IDENTITY_MAX_BYTES:
                     saved = json.loads(path.read_text())
-                    if valid_identity(saved):
+                    if valid_identity(saved) and hardware_gpu(saved, self._s.identity_os):
                         return cast(dict[str, Any], saved)
-                log.warning("the saved identity is not a known fingerprint: a new one is drawn")
+                log.warning("the saved identity is not a known fingerprint with a real GPU: a new one is drawn")
             except FileNotFoundError:
                 pass
             except OSError, ValueError:
@@ -182,6 +199,8 @@ class CamoufoxEngine:
         for _ in range(40):
             fp = generate_fingerprint(window=(w, h), screen=Screen(min_width=w, min_height=h), os=self._s.identity_os)
             scr, win = fp.get("screen", {}), fp.get("window", {})
+            if not hardware_gpu(fp, self._s.identity_os):
+                continue
             if win.get("devicePixelRatio") == 1 and scr.get("width", 0) >= w and scr.get("height", 0) >= h:
                 break
         # Camoufox puts the real window where the identity says; at the top left it covers the whole display.
@@ -223,6 +242,11 @@ class CamoufoxEngine:
             # Paseo (engine_ops.py). Every other evaluation stays in the isolated world.
             "main_world_eval": True,
         }
+        if gpu := hardware_gpu(fp, self._s.identity_os):
+            # WebGL names the identity's own GPU. Left alone, the launcher replaces it with what this host renders
+            # with, Mesa's llvmpipe in a GPU-less container, and Akamai refuses that (flypgs.com). canvas_noise stays
+            # off: a canvas that reads back at random is a tell of its own.
+            options.update(os=self._s.identity_os, webgl_config=gpu, canvas_noise=False)
         if not self._s.ublock:
             # The bundled uBlock Origin pushed the browser past 1.5 GB on ordinary pages (bake-off notes).
             from camoucat import DefaultAddons
