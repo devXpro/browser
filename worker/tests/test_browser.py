@@ -1387,6 +1387,22 @@ async def test_saved_identity_survives_a_relaunch(main: FakeMain, worker: Worker
     assert path.read_bytes() == before
 
 
+async def test_webgl_names_the_identitys_gpu(main: FakeMain, worker: WorkerProc, pages: PageServer) -> None:
+    """A page reads the saved identity's GPU from WebGL, before and after a relaunch, never the llvmpipe this
+    GPU-less container renders with."""
+    if os.environ.get("BROWSER_ENGINE") != "camoufox":
+        pytest.skip("Camoufox only")
+    path = worker.work / "profile" / ".browser-worker" / "identity.json"
+    for _ in range(2):
+        await main.call("browser.close")
+        await main.call("browser.launch", {"incognito": False})
+        await main.call("page.navigate", {"url": pages.url("/p/webgl.html")})
+        gpu = json.loads(path.read_text())["gpu"]
+        assert "llvmpipe" not in gpu["renderer"]
+        title = (await main.call("page.snapshot"))["title"]
+        assert title == f"{gpu['vendor']} | {gpu['renderer']}"
+
+
 async def test_live_stream_stops_without_keepalives(pages: PageServer) -> None:
     """N-L2: the worker stops a live stream main no longer keeps alive; live.stop with none running is a no-op; a
     Vault fill's engine ops are not refused while a stream runs (main gates fills on its hand-off)."""

@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>no WebGL</title>
+<script>
+  const gl = document.createElement("canvas").getContext("webgl");
+  const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
+  if (info) {
+    document.title = gl.getParameter(info.UNMASKED_VENDOR_WEBGL) + " | " + gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+  }
+</script>

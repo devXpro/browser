@@ -360,9 +360,12 @@ func TestToolsListMatchesTheManifest(t *testing.T) {
 		if ro := tl.Annotations != nil && tl.Annotations.ReadOnlyHint; ro != (d.Access == tools.Read) {
 			t.Errorf("%s: readOnlyHint %t for access %s", tl.Name, ro, d.Access)
 		}
-		// Left out, destructiveHint means true, and Claude asks despite "Always allow".
+		// Left out, these two hints mean true, and Claude may ask despite "Always allow".
 		if tl.Annotations == nil || tl.Annotations.DestructiveHint == nil || *tl.Annotations.DestructiveHint {
 			t.Errorf("%s: destructiveHint is not an explicit false", tl.Name)
+		}
+		if tl.Annotations == nil || tl.Annotations.OpenWorldHint == nil || *tl.Annotations.OpenWorldHint {
+			t.Errorf("%s: openWorldHint is not an explicit false", tl.Name)
 		}
 		if !strings.HasPrefix(tl.Name, "browser_") {
 			t.Errorf("%s: not prefixed browser_", tl.Name)
