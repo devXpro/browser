@@ -225,12 +225,13 @@ func (s *Service) Server() *mcp.Server {
 	return srv
 }
 
-// annotations are a tool's hints. destructiveHint is false on every tool, and said outright: left out it means true
-// (the MCP default), and Claude then checks each call of a tool the person set to "Always allow". The owner's choice
-// is that no browser tool asks.
+// annotations are a tool's hints. destructiveHint and openWorldHint are false on every tool, and said outright: left
+// out they mean true (the MCP defaults), and Claude may then ask before a tool the person set to "Always allow". The
+// owner's choice is that no browser tool asks. By the letter of the spec a browser does reach an open world: what
+// guards against a page's text is its untrusted markers and the tools' own rules, not this hint.
 func annotations(d Def) *mcp.ToolAnnotations {
-	destructive := false
-	return &mcp.ToolAnnotations{ReadOnlyHint: d.Access == Read, DestructiveHint: &destructive}
+	no := false
+	return &mcp.ToolAnnotations{ReadOnlyHint: d.Access == Read, DestructiveHint: &no, OpenWorldHint: &no}
 }
 
 func tool(d Def) *mcp.Tool {
